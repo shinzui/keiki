@@ -8,6 +8,9 @@ and this project adheres to the
 
 ## [Unreleased]
 
+
+## [0.10.0.0] — 2026-12-18
+
 ### Added
 
 - `Keiki.Render.SCXML` (`toSCXML`, `toSCXMLWith`, `ScxmlOptions`,

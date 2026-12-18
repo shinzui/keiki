@@ -1,6 +1,6 @@
 cabal-version: 3.0
 name: keiki-codec-json-test
-version: 0.9.1.0
+version: 0.10.0.0
 synopsis:
   Property-test toolkit for keiki-codec-json downstream consumers.
 
@@ -75,8 +75,8 @@ library
     base ^>=4.21,
     bytestring ^>=0.12,
     hspec ^>=2.11,
-    keiki ^>=0.9,
-    keiki-codec-json ^>=0.9,
+    keiki ^>=0.10,
+    keiki-codec-json ^>=0.10,
     quickcheck-instances ^>=0.3,
     text ^>=2.1,
 
@@ -92,8 +92,8 @@ test-suite keiki-codec-json-test-test
     base ^>=4.21,
     bytestring ^>=0.12,
     hspec ^>=2.11,
-    keiki ^>=0.9,
-    keiki-codec-json ^>=0.9,
-    keiki-codec-json-test ^>=0.9,
+    keiki ^>=0.10,
+    keiki-codec-json ^>=0.10,
+    keiki-codec-json-test ^>=0.10,
     quickcheck-instances ^>=0.3,
     text ^>=2.1,

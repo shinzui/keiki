@@ -9,6 +9,16 @@ and this project adheres to the
 ## [Unreleased]
 
 
+## [0.10.0.0] — 2026-12-18
+
+### Changed
+
+- Co-released with `keiki-0.10.0.0`; internal dependency bounds move to the
+  `^>=0.10` PVP major range, which follows keiki's breaking `Term` and
+  `SymEnv` changes. The JSON wire format and this package's API are
+  unchanged.
+
+
 ## [0.9.1.0] — 2026-08-20
 
 ### Changed
