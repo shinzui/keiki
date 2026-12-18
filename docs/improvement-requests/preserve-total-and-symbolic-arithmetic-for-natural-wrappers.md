@@ -2,12 +2,13 @@
 type: Improvement Request
 title: Preserve total and symbolic arithmetic for Natural wrappers
 description: Let declared Natural wrappers retain their domain identity and agree on addition and saturating subtraction during execution, replay and symbolic verification.
-timestamp: 2026-12-18T04:05:50Z
+timestamp: 2026-12-18T05:07:00Z
 generated:
   by: codex-cli/gpt-6.3-astra
   at: 2026-12-18T04:05:50Z
 requestId: IR-10
-status: proposed
+status: accepted
+targetPlan: mori://shinzui/keiki/plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers
 origin: mori://shinzui/keiei
 acceptanceCriteria:
   - id: AC-1
@@ -50,6 +51,10 @@ reviews:
 ---
 
 # Preserve total and symbolic arithmetic for Natural wrappers
+
+[ExecPlan 92](../plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers.md)
+covers the runtime change, including symbolic slot identity and historical replay checks.
+Implementation is pending.
 
 ## Consumer need
 

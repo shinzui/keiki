@@ -20,5 +20,14 @@ in  AgentPlans.AgentPlansCatalog::{
             }
           ]
         }
+      , AgentPlans.ExposedPlan::{
+        , kind = AgentPlans.PlanKind.ExecPlan
+        , file = "docs/plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers.md"
+        , status = AgentPlans.PlanStatus.NotStarted
+        , owner = None Text
+        , summary = Some
+            "Preserve typed Natural wrapper arithmetic across execution, event replay and symbolic verification for IR-10."
+        , dependencies = [] : List AgentPlans.PlanDependency.Type
+        }
       ]
     }

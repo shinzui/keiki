@@ -1,6 +1,7 @@
 # Bundle Update Log
 
 ## 2026-12-18
+* **Status change**: Accepted IR-10 and linked [ExecPlan 92](../plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers.md) for typed arithmetic, symbolic verification and replay compatibility.
 * **Addition**: IR-10 requests total Natural arithmetic for domain wrappers with matching execution, replay and symbolic results.
 
 ## 2026-08-21
