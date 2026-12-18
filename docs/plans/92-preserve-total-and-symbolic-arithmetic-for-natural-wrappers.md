@@ -10,6 +10,18 @@ provenance:
     model: "gpt-6.3-astra"
     harness: "codex-cli"
     at: 2026-12-18T05:06:00Z
+  reviews:
+    - model: "claude-fable-5-2"
+      harness: "claude-code"
+      at: 2026-12-18T10:41:00Z
+      verdict: "changes-requested"
+      note: "Claims verified against 5a4c422 (741 examples pass, slot conflation reproduced); witness declaration API, M1 fallback policy, compile-fail harness and M4 baseline fixture were left unspecified"
+  revisions:
+    - model: "claude-fable-5-2"
+      harness: "claude-code"
+      at: 2026-12-18T10:47:05Z
+      mode: "update"
+      note: "Applied review findings: named naturalWitness and Term constructors, resolved M1 fallback, specified compile-fail harness and M4 baseline fixture, defined terms"
 ---
 
 # Preserve total and symbolic arithmetic for Natural wrappers
@@ -62,6 +74,37 @@ Including slot position and concrete type in allocation and model lookup recover
 values. The normal builder rejects duplicate register names, but low-level terms can still
 express this predicate.
 
+A review on 2026-12-18 reproduced both probes at `5a4c422` through the public
+`Keiki.Symbolic` module. The two-slot predicate is classified as an exact proof of
+emptiness, which is worse than an opaque result because callers act on it.
+
+```text
+concrete: True
+symIsBot: True
+verify: VerifiedUnsatisfiable
+derived Num tsub 2 3: EXC arithmetic underflow
+```
+
+The same review ran one bounded experiment for Milestone 1. Reads through an input
+constructor that lacks trusted structural evidence were given a fresh solver variable
+per occurrence instead of a shared name-keyed one. `cabal test keiki:keiki-test` still
+reported `741 examples, 0 failures`. A second run in a throwaway copy of `5a4c422` also
+reported `UnwitnessedInputConstructorIdentity` for those reads and ran `cabal test all`.
+All four suites passed with 741, 127, 104 and 13 examples. No existing test depends on
+sharing such reads or on their being classified exact. The working tree kept neither
+change.
+
+Four further facts shape later milestones. `deriving newtype` can derive `Sym` for a
+`Natural` newtype, but GHC rejects it with `GHC-22979` unless the module enables
+`UndecidableInstances`. No module under `test/Keiki/Fixtures/` uses `Natural`, and plain
+`Natural` machines exist only inline in individual specs. Each compile-failure fixture
+is one module compiled with only the `keiki` package visible, so it cannot import a
+second local module until the `compile-fail-check` recipe allows it. The build enables
+`-Wall` without `-Werror`, and several functions over `Term` in `src/Keiki/Core.hs` end
+in a wildcard arm. A new constructor can therefore be mishandled without any compiler
+error. `recomputeDerivedFields` is one example: its wildcard keeps the observed value,
+which would let a tampered converted field pass replay unverified.
+
 
 ## Decision Log
 
@@ -73,6 +116,33 @@ callers of `symIsBot` exposed.
 On 2026-12-18 we chose explicit owner-authorized representation changes around existing
 `Natural` operations. Persisted logic can already rely on a wrapper's custom `Num` methods.
 Changing generic `TArith` dispatch for that wrapper would silently reinterpret old logs.
+
+On 2026-12-18 a review fixed the declaration entry point as `naturalWitness`, given
+under Interfaces and Dependencies. GHC solves `Coercible a Natural` only where the
+newtype's constructor is in scope. Hiding the constructor therefore reserves the
+declaration for the defining module. The earlier text described the evidence without
+naming how it is issued, and both the compile-failure fixtures and the generator in
+`mori://shinzui/keiro/okf/improvement-requests/concepts/IR-73` depend on that name.
+
+On 2026-12-18 a review resolved the Milestone 1 fallback in favor of widening. A read
+through an input constructor without trusted structural evidence gets its own solver
+variable on every occurrence and withholds exactness. Sharing by diagnostic name would
+keep the conflation that the first decision rejects. The experiment recorded under
+Surprises & Discoveries found no test in this repository that relies on the shared
+variable. The cost is precision for hand-built constructors: two reads of one field
+are no longer known to be equal. Among registered consumers, `unavailableInCtor`
+appears only in test, bench and fixture code of `mori://shinzui/keiro`,
+`mori://shinzui/mori` and `mori://shinzui/shikigami`, which may see a lost proof
+after upgrading.
+
+On 2026-12-18 a review recorded a consequence of treating conversions as derived
+output fields. A command field is recoverable on replay only when an event emits it
+at its own type. Inverting a lossless conversion would also be sound, but it adds a
+recovery path that IR-10 does not require, so it stays out of scope.
+
+On 2026-12-18 a review chose a new dedicated baseline machine for the historical
+comparison in Milestone 4. No shared plain `Natural` fixture exists to freeze, and
+editing an inline spec machine would weaken the tests that guard current behavior.
 
 
 ## Outcomes & Retrospective
@@ -109,6 +179,42 @@ durable event identities and structural snapshot hashes from the meaning of an u
 [ADR-6](../adr/0006-readable-business-semantics-are-the-primary-rendering-contract.md)
 requires readable expressions and preservation of explicitly redacted literals.
 
+Several terms recur below. A slot is one named, typed position in a register list or
+in a command constructor's field list. `Index` addresses a slot by position: `ZIdx` is
+the first slot and `SIdx` steps to the next. An edge may emit several events for one
+command. The first is the head and the rest are the tail. A derived field is an output
+field computed by arithmetic or a function instead of copied from a command field.
+Strict replay consumes a whole log with `applyEventsEither`. Streaming replay consumes
+one event at a time with `applyEventStreamingEither`. A snapshot is a saved control
+state and register file from which replay can resume by passing that pair to
+`applyEventsEither`. Keiki stores none itself. `regFileShapeHash` in
+`src/Keiki/Shape.hs` tells a persister whether a snapshot still fits the register list.
+
+On the solver side, a model is the assignment a satisfiable query returns, and a
+witness is the concrete register file and command that `symSatExt` rebuilds from it.
+This plan also introduces `NaturalWitness`, an evidence value unrelated to solver
+witnesses. A term is opaque when the solver sees only a fresh unconstrained variable
+for it, as with the `TApp1` and `TApp2` function nodes. A translation is exact when
+every node was translated structurally, so both solver answers can be trusted.
+`verifyPredicate` reports `VerifiedSatisfiable` or `VerifiedUnsatisfiable` only then
+and `UnverifiedOpaque` otherwise. Widening means dropping a relationship from the
+formula, which can hide a proof but cannot create one. `symIsBot` returns `True` only
+for a definite proof of emptiness. A projection is a `TFieldProj` node reading one
+field of a consumer-owned value. A redacted literal is a `TOpaqueLit`, whose value
+renderers must not print. An input constructor produced by Keiki's Generic or Template
+Haskell derivation carries trusted structural evidence of which constructor it is. One
+built by hand with `unavailableInCtor` has only a diagnostic name. The inversion
+analysis in `checkInversionAmbiguitySymDetailed` asks whether one observed event could
+be replayed through two edges. It models each edge as a candidate with its own command
+and a register file shared by both.
+
+Three existing identities already combine position and type and can serve as models
+for Milestone 1: `ReplayVarKey` and `ProjectionBaseKey` in `src/Keiki/Symbolic.hs` and
+`registerVariable` in `src/Keiki/Core.hs`. `SymVarKey` is not exported, so changing its
+constructors leaves the public interface intact. `pureVariable` in `src/Keiki/Core.hs`
+also keys by name, but it feeds `provablyOverlap`, where a merged variable can only
+lose a proof of overlap. It is out of scope.
+
 
 ## Plan of Work
 
@@ -124,34 +230,52 @@ to two different values, which must remain unsatisfiable.
 
 Replace name-only `RegVar` and `InpVar` keys in `src/Keiki/Symbolic.hs`. Use zero-based
 position and concrete type within the register or input namespace. Include trusted
-constructor identity for input fields. Distinguish two positions even when both encode
-as integers. Allocate unique solver labels per key and use the recorded mapping in
-`extractRegFileAt`, `pickCi` and `symSatExt`. Avoid reconstructing a label from display
-text. Preserve the public extraction interface. When input identity or position is
-unavailable, widen uncertain relationships and withhold exactness or a witness as needed.
-Never merge unrelated fields to obtain a contradiction. Test repeated and distinct
-input reads, same-named constructors, legacy extraction and projection coexistence.
-Pass the focused solver group and existing symbolic tests before adding wrappers.
+constructor identity for input fields, taken from `inCtorSchemaPath`. Distinguish two
+positions even when both encode as integers. Allocate unique solver labels per key and
+use the recorded mapping in `extractRegFileAt`, `pickCi` and `symSatExt`. Avoid
+reconstructing a label from display text. Preserve the public extraction interface.
+Never merge unrelated fields to obtain a contradiction.
+
+Two cases lack a full identity. A constructor made with `unavailableInCtor` has no
+structural path. Give each read through it a fresh variable and report the existing
+`UnwitnessedInputConstructorIdentity` issue so the result is not exact. Extract a model
+value for such a field only when exactly one read was allocated, and otherwise use
+`symDefault`. A custom `ExtractRegFile` instance that defines only `extractRegFile`
+reaches the reader with position −1. Resolve that request by name when exactly one
+allocated key of the requested type carries the name, and otherwise use `symDefault`.
+In both cases the concrete recheck already in `symSatExt` discards a wrong candidate.
+
+Test repeated and distinct input reads, same-named constructors with and without
+trusted evidence, legacy extraction and projection coexistence. Pass the focused solver
+group and existing symbolic tests before adding wrappers. Run `cabal test all` at the
+end of this milestone. A prototype of this fallback passed all four suites, so a
+failure there points at the new keys and not at the fallback.
 
 
 ### Milestone 2. Exercise a consumer declaration end to end
 
 
 Create `test/Keiki/NaturalWrapperSpec.hs`, register it in `keiki.cabal` and `test/Spec.hs`
-under `IR-10`, and use only exposed modules. Define an abstract `Count` newtype over
-`Natural` with derived `Num`. Have the defining module issue the evidence described
-under Interfaces and Dependencies. Build a machine with a count initially zero, an
-increment command and a reset command with distinct event constructors. Use one term
+under `IR-10`, and use only exposed modules. The group label must contain the text
+`IR-10`, since the focused command selects examples by that substring. Define an
+abstract `Count` newtype over `Natural` with derived `Num`. Have the defining module
+issue the evidence with `naturalWitness` and export that value but not the constructor.
+Derive `Sym` for `Count` with `deriving newtype`, which needs `UndecidableInstances`,
+so `symSatExt` can rebuild its registers. Build a machine with a count initially zero,
+an increment command and a reset command with distinct event constructors. Use one term
 for the increment written to the register and observed in the proof.
 
-In `src/Keiki/Core.hs` add typed structural read and construction nodes carrying that
-evidence. Evaluate conversions directly and build increment with `tadd` on `Natural`.
+In `src/Keiki/Core.hs` add two `Term` constructors carrying that evidence, named here
+`TNaturalRead` for the typed structural read and `TNaturalBuild` for construction.
+Evaluate conversions directly and build increment with `tadd` on `Natural`.
 Teach `gatherInpEntries` and `recomputeDerivedFields` to skip conversions for command
 recovery and verify them as derived outputs. Recurse through input reads, constructor
 checks, projection detection and opacity checks. Keep unsupported pure overlap and
 inversion proofs conservative. Follow every `TArith` match in `src/Keiki/Composition.hs`,
 `src/Keiki/Profunctor.hs` and `src/Keiki/Render/Pretty.hs` to preserve type indices,
-evidence and redaction when transforming or rendering terms.
+evidence and redaction when transforming or rendering terms. The compiler will not find
+every site. Use the stricter build under Concrete Steps, then read each function over
+`Term` that ends in a wildcard arm and decide the new cases explicitly.
 
 Translate scalar observations in `src/Keiki/Symbolic.hs` using the evidence on the
 term. Interpret a read of a constructed wrapper by translating its inner expression.
@@ -194,18 +318,34 @@ in `constrainAlignedOutputFields` so declared evidence reaches aligned observed 
 before the closed registry would reject them. Require trustworthy field alignment and
 equality compatible with the representation before using an event equality to narrow
 a proof. Keep one shared register environment and independent commands per candidate.
+Evidence for an observed field can come only from a term that carries it, which means
+a `TNaturalBuild` at the top of that field. A wrapper-typed field emitted by a bare
+register or command read carries none. It keeps its
+`InversionUnsupportedObservedFieldCarrier` issue and adds no equality between the two
+candidates, so the directly emitted target does not tie their commands together.
 In `test/Keiki/FullSymbolicReplayInversionSpec.hs` construct two same-head candidates
 whose derived fields differ for all possible inputs, then change one to allow overlap
-at the floor. Require a definite disjoint proof in the first case and a retained
-ambiguity in the second. Exercise a wrapped guard separately. Missing evidence, opaque
-functions and unknown solver results must never justify dropping a warning.
+at the floor. Make the difference depend on the shared registers, for example the gap
+of two registers against the same gap plus one, so the proof does not need the two
+commands to agree. Adding the one before subtracting instead gives the overlapping
+variant. Require a definite disjoint proof in the first case and a retained ambiguity
+in the second. Exercise a wrapped guard separately. Missing evidence, opaque functions
+and unknown solver results must never justify dropping a warning.
 
 Add compile failures under `test/compile-fail/` and their expected reasons in
 `Justfile` for mixed operands, mismatched destinations, unavailable declarations and
-coercing one wrapper's evidence to another. Check an unrelated `Revision`, a `Num`-only
-type, a bounded smart-constructor type, arbitrary projected writes and an opaque
-conversion. Verify the last cases retain existing rejection or conservative results.
-Run the focused tests, inversion group and compile-failure checks.
+coercing one wrapper's evidence to another. Cover two unavailable declarations: a
+newtype over a type other than `Natural`, and an abstract `Natural` newtype declared
+outside its defining module. The second needs a helper module that hides the
+constructor. Put it in `test/compile-fail/support/`, which the fixture glob does not
+match, and add `-itest/compile-fail/support` to the `ghc` invocation in the
+`compile-fail-check` recipe. The recipe fails on any fixture without an entry in its
+expectation table, so add one per fixture using text from the actual GHC message.
+
+Check an unrelated `Revision`, a `Num`-only type, a bounded smart-constructor type,
+arbitrary projected writes and an opaque conversion. Verify the last cases retain
+existing rejection or conservative results. Run the focused tests, inversion group and
+compile-failure checks.
 
 
 ### Milestone 4. Demonstrate replay compatibility and integration
@@ -220,21 +360,43 @@ accepted level alongside the gap to expose accidental use of updated state.
 In `test/Keiki/CompositionStatefulSpec.hs` compare `composeChecked` with sequential
 execution. Pin readable and redacted forms in `test/Keiki/Render/PrettySpec.hs`.
 
-Freeze a small hand-written event sequence and expected states from an existing
-plain `Natural` machine before changing its fixture. Replay the fixed data with
-both the original and explicitly wrapped computations using the same event schema.
-Compare normalized values after each prefix and after restoring a matching snapshot
-and replaying the suffix. Keep a legacy custom `Num` subtraction with deliberately
-different semantics as a regression against silent changes. In `test/Keiki/ShapeSpec.hs`
+Add `test/Keiki/Fixtures/NaturalHistory.hs` and list it in `keiki.cabal`. Define there
+a plain `Natural` machine using today's `tadd` and `tsub`, with one command type and
+one event type whose fields are all `Natural`. Freeze a small hand-written event
+sequence and the expected state after each prefix as literals in that module, and
+confirm them against the plain machine before writing any wrapped code. Then define a
+second machine over the same command and event types whose registers are wrappers.
+It converts only at the register boundary: `TNaturalBuild` when writing a command
+field into a register and `TNaturalRead` when an output needs a register value. Every
+command field stays `Natural` and is emitted directly, so replay can recover it.
+Replay the fixed data through both machines. Compare normalized values after each
+prefix, where normalizing means reading every register as a `Natural`. For each
+machine also save its own state at a prefix, resume from that pair and replay the
+suffix. A snapshot from one machine never fits the other, because their register
+types differ. One difference is expected. A register value emitted through
+`TNaturalRead` is a derived field and is verified on replay, while the plain machine's
+bare register read is accepted as observed. The frozen history is consistent, so both
+machines accept it. If the fixture emits such a field, also change its value in a copy
+of the history. The wrapped machine must reject that copy and the plain machine is
+expected to accept it. Document this stricter check in the guide.
+
+Keep a legacy custom `Num` subtraction with deliberately different semantics as a
+regression against silent changes. In `test/Keiki/ShapeSpec.hs`
 check that distinct canonical slot identities discriminate snapshots. On mismatch
 discard the snapshot and replay the log. A change in arithmetic meaning with identical
 shape needs an application-owned semantic version. Leave existing codec goldens intact.
 
 Document the declaration, arithmetic, unsupported cases and replay example in
-`docs/guide/user-guide.md` and the proof checks in `docs/guide/symbolic-ci.md`.
-Update `docs/guide/log.md`, `CHANGELOG.md` and relevant ADRs with their logs. Explain
-the impact of new `Term` constructors on exhaustive matches. Run the final checks and
-record evidence before updating IR-10 and the plan catalog to reflect delivery.
+`docs/guide/user-guide.md` and the proof checks in `docs/guide/symbolic-ci.md`. Both
+guides still contain a stale claim that `Natural` arithmetic is opaque to the solver,
+in the `warnOpaqueGuards` passage of the user guide and the escape-hatch list of the
+CI guide. Correct it, since the new guidance rests on `Natural` subtraction being
+structural. Document that reads through a hand-built input constructor no longer share
+a solver variable. Update `docs/guide/log.md`, `CHANGELOG.md` and relevant ADRs with
+their logs. Explain the impact of new `Term` constructors on exhaustive matches. Run
+the final checks and record evidence. Then mark delivery in three places: the `status`
+field and body of the IR-10 document with an entry in `docs/improvement-requests/log.md`,
+and this plan's `status` in the catalog at `mori/agent-plans.dhall`.
 
 
 ## Concrete Steps
@@ -250,9 +412,28 @@ cabal test keiki:keiki-test --test-show-details=direct
 rg -n 'TArith|TFieldProj|RegVar|InpVar|readModel' src/Keiki
 ```
 
-The baseline at `8887eef` reported `741 examples, 0 failures`. During development
-use the following focused checks. Require nonzero example counts for each selected
-group and a rejection for the intended reason from every compile-failure fixture.
+The baseline at `8887eef` reported `741 examples, 0 failures`, and a review confirmed
+the same count at `5a4c422` with GHC 9.12.4 and Z3 4.16.0. After adding the `Term`
+constructors, build the library once with incomplete matches promoted to errors. The
+normal build only warns. Use a separate build directory, because Cabal does not
+recompile modules that are already up to date when only a warning flag changes, and
+the check would then pass without examining anything. At `5a4c422` this command
+compiles all 23 library modules and succeeds.
+
+```bash
+cabal build keiki --builddir=dist-newstyle/strict --ghc-options=-Werror=incomplete-patterns
+```
+
+That build cannot see a wildcard arm. Read these functions and add explicit cases for
+the new constructors: `recomputeOne` inside `recomputeDerivedFields`, the two local
+`goTerm` helpers that collect recovered command slots, `registerVariable`,
+`termRegisterObstacle`, `termLiteralValue` and `pureVariable` in `src/Keiki/Core.hs`,
+and `recoveredInputPosition` and `candidateRecoveryPossible` in
+`src/Keiki/Symbolic.hs`.
+
+During development use the following focused checks. Require nonzero example counts
+for each selected group and a rejection for the intended reason from every
+compile-failure fixture.
 
 ```bash
 cabal test keiki:keiki-test --test-show-details=direct --test-options='--match IR-10'
@@ -304,9 +485,16 @@ Use an abstract, nominally typed `NaturalWitness a` in `src/Keiki/Core.hs`. A no
 role prevents reusing a witness for a different type with the same storage. Require
 explicit opt-in by the owner of a transparent newtype with a compiler-checked
 `Coercible a Natural` representation in scope at declaration. Keep construction of
-the witness sealed and expose typed operations along these lines.
+the witness sealed: export the type from `Keiki.Core` without its data constructor,
+and make `naturalWitness` the only way to obtain one. The witness stores the two
+coercions and the `Typeable` evidence that the solver keys and the renderer need.
+Expose the declaration and typed operations along these lines.
 
 ```haskell
+type role NaturalWitness nominal
+
+naturalWitness :: (Coercible a Natural, Typeable a) => NaturalWitness a
+
 readNatural  :: NaturalWitness a -> Term rs ci fs a -> Term rs ci fs Natural
 buildNatural :: NaturalWitness a -> Term rs ci fs Natural -> Term rs ci fs a
 addNatural   :: NaturalWitness a -> Term rs ci fs a -> Term rs ci fs a -> Term rs ci fs a
@@ -325,3 +513,16 @@ range cannot satisfy this contract.
 
 Reuse the existing SBV and Z3 toolchain and keep `Keiki.Core` independent of SBV.
 No dependency changes, new persistence format or parent plan are required.
+
+---
+
+Revision note (2026-12-18, Claude Fable 5.2): Applied a pre-implementation review made
+against `5a4c422`. Scope, milestones and acceptance criteria are unchanged. The
+revision names the `naturalWitness` declaration and the two new `Term` constructors,
+resolves the Milestone 1 fallback for hand-built input constructors and custom
+extraction instances, and states which output fields can carry evidence into the
+inversion analysis. It replaces the unspecified "existing plain `Natural` machine" in
+Milestone 4 with a dedicated fixture, makes the compile-failure fixtures workable
+under the single-module recipe, and names the delivery records. It also defines the
+recurring terms and adds a check for matches the compiler will not flag. Each change
+closes a gap that would otherwise have been decided silently during implementation.
