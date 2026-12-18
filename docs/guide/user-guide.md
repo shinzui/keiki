@@ -785,6 +785,14 @@ The other exports:
 | `isSingleValuedSym t` | All-pairs `isBot (g1 \`conj\` g2)` over each vertex's edges |
 | `Sym a` typeclass | Curated equality set: `Bool`, `Int`, `Integer`, `Natural`, `Text`, `UTCTime`, `Word8`/`Word16`/`Word32`/`Word64`, `Int32`/`Int64`. `Natural` arithmetic uses total monus for subtraction. |
 
+Solver variables are keyed by slot position and type, not by name. Two
+registers with the same label are independent variables, and so are two
+reads through hand-built input constructors (`unavailableInCtor`) with the
+same diagnostic name: each such read gets its own variable, and a
+`TranslationIssue` marks it as conservative. Reads through a trusted
+constructor are keyed by its structural path, so repeated reads of one field
+share one variable.
+
 ### 7.1 Exact field projections
 
 `fieldWitness` remains the source-compatible one-way projection: repeated
@@ -842,6 +850,97 @@ logically dominated by its constructor guard remains a documented
 `ConservativeOverApproximation`. `ProjectionModel` values are checked
 path-local owners; only `symSatExt`'s final concrete recheck turns them into a
 complete witness.
+
+### 7.2 Declared `Natural` wrappers
+
+A domain count, level or gap is usually a newtype over `Natural`. Its derived
+`Num` subtraction throws `Underflow` below zero, and the solver cannot see
+through a type it does not know. Declare the wrapper once, in the module that
+defines it, and keiki computes with its `Natural` value exactly, both when it
+runs and when it proves.
+
+```haskell
+module Domain.Level (Level, levelWitness, Gap, gapWitness) where
+
+import Keiki.Core (NaturalWitness, naturalWitness)
+import Numeric.Natural (Natural)
+
+newtype Level = Level Natural
+newtype Gap = Gap Natural
+
+levelWitness :: NaturalWitness Level
+levelWitness = naturalWitness
+
+gapWitness :: NaturalWitness Gap
+gapWitness = naturalWitness
+```
+
+`naturalWitness` compiles only where GHC can see that the type is represented
+as `Natural`, which means where its constructor is in scope. Keep the
+constructor private and export the witness, so no other module can declare the
+type again. A newtype over another type, a witness coerced to another wrapper,
+and a second declaration outside the owner all fail to compile. A type with a
+smart constructor that rejects some values, such as a percentage bounded at
+100, must not be declared. Check an owner's own laws in its tests with
+`checkNaturalWitnessValue` and `checkNaturalWitnessNatural`; the second takes
+the owner's validity predicate and returns `NaturalWitnessRejectedNatural`
+for a value the type cannot hold.
+
+Write the arithmetic with the witness:
+
+| Function | Meaning |
+|---|---|
+| `readNatural w t` | The `Natural` value of a wrapper term |
+| `buildNatural w t` | A wrapper built from a `Natural` term |
+| `addNatural w a b` | `buildNatural w (tadd (readNatural w a) (readNatural w b))` |
+| `subNatural w a b` | The same with `tsub`, floored at zero |
+
+A result of a different type is built explicitly. The gap between a target
+and an accepted level is a `Gap`, not a `Level`:
+
+```haskell
+gapTerm =
+  buildNatural gapWitness
+    (tsub (readNatural levelWitness target) (readNatural levelWitness accepted))
+```
+
+`Natural` subtraction is the total, floored subtraction: `2 - 3` is `0`,
+when the machine runs, during replay, and in the solver. The solver
+translates these terms exactly, so `verifyPredicate` proves properties such as
+"the gap is zero whenever the target does not exceed the accepted level", and
+`symSatExt` rebuilds wrapper registers and commands for a counterexample. The
+pretty-printer reads a wrapper transparently and names a construction:
+`Gap((Assess.target - accepted))`.
+
+Some things stay as they were, on purpose:
+
+- A wrapper's own `Num`, as in `tsub (TReg level) (lit (Level 1))`, keeps
+  that instance's meaning. A derived instance still throws `Underflow`, and a
+  hand-written instance keeps its own rules. The solver reports such a term
+  as `UnsupportedNaturalObservation` and the proof as `UnverifiedOpaque`.
+- An undeclared type, a type with only a `Num` instance, and an opaque
+  conversion such as `TApp1 toNatural` remain conservative.
+- A field projection inside a register write or output is still rejected by
+  validation, even when it is wrapped in `buildNatural`.
+
+Replay checks a little more than before. An output field computed through
+`readNatural`, such as a register value converted for an event, is derived, so
+replay recomputes and compares it. A bare `TReg` of a plain `Natural`
+register is accepted as observed. Moving a machine from plain `Natural`
+registers to wrappers therefore keeps every consistent history replayable,
+but a history with a tampered register value that the plain machine accepted
+is now rejected at that event.
+
+Snapshots are kept apart by their register shape, so a snapshot saved with
+plain `Natural` registers never loads into wrapper registers. Give each
+wrapper a `CanonicalTypeName`, such as `"Level-v1"`. On a shape mismatch,
+discard the snapshot and replay the log. A change in arithmetic meaning with
+an unchanged shape, such as replacing a custom `Num` with a declared wrapper,
+is invisible to the hash: bump the canonical name.
+
+`Term` has two new constructors, `TNaturalRead` and `TNaturalBuild`. Code
+outside keiki that matches every `Term` constructor needs a case for each;
+walk into the inner term the same way as for `TApp1`.
 
 ---
 
@@ -1026,8 +1125,10 @@ Three things to know:
    ```
 
    Each `OpaqueGuard` names an edge whose single-valuedness the solver
-   could not verify. It covers both opaque `TApp` closures and `TArith`
-   carriers outside the symbolic numeric registry, notably `Natural`.
+   could not verify. It covers opaque `TApp` closures and `TArith` over
+   carriers outside the symbolic numeric registry, such as a wrapper's own
+   `Num`. `Natural` arithmetic, including floored subtraction, is exact;
+   use a declared wrapper (section 7.2) for a newtype over `Natural`.
    The check is **off** under
    `defaultValidationOptions` (so it never changes an existing
    `== []` assertion); turn it on when you want to know which guards

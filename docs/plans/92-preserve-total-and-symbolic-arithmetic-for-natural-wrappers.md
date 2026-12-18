@@ -76,7 +76,15 @@ Neither release nor changes to consumer repositories are part of this plan.
   replays to `Gap 0`. Four new inversion examples fail without the observed-field evidence
   and pass with it. `just compile-fail-check` accepts all 11 fixtures and `cabal test all`
   passed with 779, 127, 104 and 13 examples.
-- [ ] 4. Complete histories, snapshot recovery and composed machines preserve the result, with public guidance and regression evidence.
+- [x] 4. Complete histories, snapshot recovery and composed machines preserve the result, with public guidance and regression evidence.
+  Completed 2026-12-18. `GapLedger (IR-10)` passes the generic round-trip laws and the
+  boundary group in `test/Keiki/RoundTripSpec.hs`, with exact failure index and reason for
+  truncation, a corrupted head gap, a corrupted tail and an unrecoverable head. The frozen
+  history in `test/Keiki/Fixtures/NaturalHistory.hs` replays through both machines to
+  `[(0,0),(10,0),(15,0),(8,7),(0,27),(3,27)]` from every prefix. The tampered copy is
+  accepted by the plain machine and rejected by the wrapped one at index 1. `composeChecked`
+  matches sequential execution, Pretty and Shape pins pass, and the guides, changelog,
+  ADR-2, ADR-3 and IR-10 are updated. The final checks are recorded in Outcomes.
 
 
 ## Surprises & Discoveries
@@ -183,6 +191,18 @@ wrapper's equality agrees with the scalar. When neither side constructs the fiel
 with a target emitted by a bare command read on both edges, the field keeps its
 `InversionUnsupportedObservedFieldCarrier` issue and adds no equality.
 
+On 2026-12-18, during Milestone 1, we keyed replay-inversion input variables by
+the trusted constructor path rather than the diagnostic name, using
+`ReplayInputPath`, and fell back to `ReplayInputNamed` only for hand-built constructors.
+This keeps the replay model consistent with the predicate translator. Name-keyed
+fallback atoms for hand-built constructors, described in Surprises & Discoveries, were
+left unchanged because they are outside field identity and fail toward a lost witness.
+
+On 2026-12-18, during Milestone 4, we marked IR-10 `implemented` rather than `released`,
+following IR-9. No version was cut, and Keiei adoption is separate work. The changelog
+lists the new `Term`, `TranslationIssue`, `InversionTranslationIssue` constructors and
+`SymEnv` fields as breaking under the Unreleased heading, for the next major version.
+
 On 2026-12-18, during Milestone 2, we added `withNaturalWitnessTypeable`,
 `naturalWitnessToNatural`, `naturalWitnessFromNatural` and `naturalWitnessTypeRep` to the
 `Keiki.Core` exports. The solver and renderer need the wrapper's runtime type and
@@ -192,6 +212,45 @@ and `checkNaturalWitnessNatural`, which also applies the owner's validity predic
 a bounded type fails it.
 
 ## Outcomes & Retrospective
+
+Delivered 2026-12-18 in four commits: `2780d2d` (slot identity), `9aeca47` (declared
+wrappers), `56f4040` (subtraction proofs and inversion evidence), `ac7d505` (replay,
+composition and rendering evidence), plus the documentation commit that closes the plan.
+All three IR-10 acceptance criteria hold. AC-1: the count and level machines match
+direct `Natural` results, and an unbounded `Integer` oracle floored at zero, forward and on
+replay, including `2^130` operands. AC-2: the increment and both subtraction branches
+are `VerifiedUnsatisfiable` under `ExactTranslation`, and the `2 − 3` counterexample
+replays to `Gap 0`. AC-3: `Revision`, `Score`, the bounded `Percent`, a wrapper's
+own `Num`, opaque conversion and projected writes all stay conservative or rejected,
+and five compile-failure fixtures pin the declaration boundary.
+
+The final checks, run on the closing tree:
+
+```text
+cabal build all                      exit 0, no warnings
+cabal test all                       802, 127, 104, 13 examples, 0 failures
+just compile-fail-check              11 expected failures
+just scxml-check                     7 documents parsed, export matches
+just documentation-validate          all bundles OK
+okf validate docs/improvement-requests --strict   OK: 10 concepts
+strict -Werror=incomplete-patterns   library builds
+git diff --check                     clean
+```
+
+Two findings mattered beyond the request. First, the slot-identity defect fixed in
+Milestone 1 was a real soundness issue: two same-named slots shared one variable and a
+satisfiable predicate was reported `VerifiedUnsatisfiable`. That is why Milestone 1 came
+first. Second, converting a register for an output makes the field derived, so the wrapped
+machine verifies a value that the plain machine only observes. This is stricter, not a
+compatibility break, for consistent histories, and the guides and ADR-2 now say so.
+
+Left open: name-shared `PInCtor` fallback atoms for hand-built constructors (see
+Surprises & Discoveries); a release; and Keiei adoption through
+`mori://shinzui/keiro/okf/improvement-requests/concepts/IR-73`.
+
+Friction triage: no friction entries were recorded under this plan. The only material
+costs were the repository's own formatter hook and fixture design choices, which are
+part of the work.
 
 
 ## Context and Orientation

@@ -26,6 +26,45 @@ and this project adheres to the
 - `just scxml-check` regenerates the SCXML fixtures and validates them with
   an independent Python standard-library checker. `python3` is now part of the
   dev and CI shells as a check-time tool only.
+- Declared `Natural` wrappers (IR-10). `NaturalWitness`, created only by
+  `naturalWitness` where GHC can see a newtype's `Natural` representation,
+  lets a consumer-owned count, level or gap compute exactly through
+  `readNatural`, `buildNatural`, `addNatural` and `subNatural`. Subtraction is
+  the total, floored `Natural` subtraction at runtime, during replay, and in
+  the solver, and a result of another wrapper type is built explicitly.
+  `checkNaturalWitnessValue` and `checkNaturalWitnessNatural` let an owner
+  test its laws, and `naturalWitnessToNatural`, `naturalWitnessFromNatural`,
+  `naturalWitnessTypeRep` and `withNaturalWitnessTypeable` expose the
+  conversions without exposing a way to forge a witness. See the user guide,
+  section 7.2.
+- Replay-inversion analysis compares an aligned output field of a declared
+  wrapper type through its `Natural` value when either candidate edge builds
+  it with `buildNatural`, so edges emitting different derived gaps can be
+  proved disjoint.
+
+### Changed
+
+- **Breaking:** `Term` has two new constructors, `TNaturalRead` and
+  `TNaturalBuild`. Code outside keiki that matches every `Term` constructor
+  needs a case for each. `TranslationIssue` gains
+  `UnsupportedNaturalObservation`, `InversionTranslationIssue` gains
+  `InversionUnsupportedDerivedNatural`, and `SymEnv` gains the fields
+  `seVarOrigins` and `seVarOrdinal`; use `mkSymEnv` rather than building a
+  `SymEnv` by hand.
+- Solver variables are keyed by slot position and type instead of by
+  label. Two registers with the same name are independent, a trusted input
+  read is keyed by its constructor's structural path, and each read through
+  a hand-built input constructor gets its own variable and a conservative
+  `UnwitnessedInputConstructorIdentity` issue. Previously such reads, and
+  same-named slots, could share one variable and make a satisfiable
+  predicate `VerifiedUnsatisfiable`. Witness extraction uses the same keys;
+  a legacy name-only `ExtractRegFile` instance still resolves when exactly
+  one variable carries the name.
+- An output field computed through `readNatural` is derived, so replay
+  recomputes and compares it. A bare read of a plain `Natural` register
+  remains observed. Consistent histories replay unchanged when a machine
+  moves to declared wrappers; a tampered register value the plain machine
+  accepted is rejected.
 
 
 ## [0.9.1.0] — 2026-08-20

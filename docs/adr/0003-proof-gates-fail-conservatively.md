@@ -8,7 +8,7 @@ description: >-
 docId: ADR-3
 status: Accepted
 date: 2026-07-13
-timestamp: 2026-08-21T04:18:19Z
+timestamp: 2026-12-18T14:00:00Z
 generated:
   by: adopt-architecture-decisions/0.8.0
   at: 2026-08-04T16:35:24Z
@@ -16,7 +16,7 @@ generated:
 
 # ADR-0003: Proof gates fail conservatively
 
-- **Plan(s):** `docs/plans/76-symbolic-soundness-solver-unknown-handling-encoding-gap-caveats-and-a-stronger-pure-overlap-check.md`; `docs/plans/79-typed-symbolic-field-projections-over-mapped-consumer-owned-values.md`; `docs/plans/80-harden-natural-symbolic-validation-and-documentation.md`; `docs/plans/82-classify-unconstrained-symbolic-field-projections-conservatively.md`; `docs/plans/83-add-exact-reconstructible-symbolic-field-projection-domains.md`; `docs/plans/85-prove-replay-inverse-candidates-disjoint-from-shared-register-conjuncts.md`; `docs/plans/86-research-a-full-symbolic-replay-inversion-model.md`; `docs/plans/87-add-structural-wire-schemas-for-optional-symbolic-replay-inversion.md`; `docs/plans/89-repair-inversion-compatibility-pairing-and-seal-wire-evidence-boundaries.md`; `docs/plans/90-prove-inverse-candidate-disjointness-from-equality-anchors.md`
+- **Plan(s):** `docs/plans/76-symbolic-soundness-solver-unknown-handling-encoding-gap-caveats-and-a-stronger-pure-overlap-check.md`; `docs/plans/79-typed-symbolic-field-projections-over-mapped-consumer-owned-values.md`; `docs/plans/80-harden-natural-symbolic-validation-and-documentation.md`; `docs/plans/82-classify-unconstrained-symbolic-field-projections-conservatively.md`; `docs/plans/83-add-exact-reconstructible-symbolic-field-projection-domains.md`; `docs/plans/85-prove-replay-inverse-candidates-disjoint-from-shared-register-conjuncts.md`; `docs/plans/86-research-a-full-symbolic-replay-inversion-model.md`; `docs/plans/87-add-structural-wire-schemas-for-optional-symbolic-replay-inversion.md`; `docs/plans/89-repair-inversion-compatibility-pairing-and-seal-wire-evidence-boundaries.md`; `docs/plans/90-prove-inverse-candidate-disjointness-from-equality-anchors.md`; `docs/plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers.md`
 
 ## Context
 
@@ -77,6 +77,33 @@ every allocated symbolic variable. Equality, ordering, addition, and
 multiplication are structural. Subtraction has explicit total-monus semantics
 in both interpreters: `a - b = max 0 (a - b)`. The fast pure validator models
 `Natural` as the exact interval `[0, infinity)`.
+
+A consumer type reaches that exact `Natural` arithmetic only through a
+`NaturalWitness`, which `naturalWitness` creates where GHC can solve
+`Coercible a Natural`, that is, where the owner's constructor is in scope.
+The witness's role is nominal, so it cannot be coerced to another wrapper.
+Keiki never infers representation from `Num`, `Typeable`, `Generic`, a name,
+or a projection, and never reinterprets a wrapper's own `Num` as `Natural`
+arithmetic: such a term is `UnsupportedNaturalObservation` and conservative.
+A type whose smart constructor rejects some naturals must not be declared;
+`checkNaturalWitnessNatural` makes that owner law testable, and exact proofs
+over a declared type are conditional on it, as for exact projections.
+
+Symbolic variable identity is structural. A register variable is keyed by
+slot position and value type, a trusted input read by its constructor's
+structural path, field position and type, and every read through a
+hand-built constructor gets a fresh variable with a conservative
+`UnwitnessedInputConstructorIdentity` issue. Labels and diagnostic names are
+never identity: sharing one variable between distinct slots manufactures
+false relationships, and so false UNSAT. Witness extraction uses the same
+keys and resolves a legacy name-only request only when exactly one variable
+carries the name.
+
+In replay-candidate pairs, an aligned observed field of a declared wrapper
+type is related through its `Natural` value only when one candidate builds
+the field with the witness. A field that both candidates merely read from
+the command adds no equality, because a wrapper's `Eq` is not proved to agree
+with its representation.
 
 A typed field projection over a consumer-owned value is modeled as a
 free scalar with structural, nominal identity. Soundness is the one-way
@@ -156,6 +183,10 @@ emit conformance tests exercising the owner-side law.
   execution.
 - `Natural` equality, ordering, total-monus arithmetic, witnesses, and pure
   interval overlaps respect the non-negative domain.
+- Declared `Natural` wrappers share that exact arithmetic, while undeclared
+  types, a wrapper's own `Num`, and opaque conversions stay conservative.
+  `Term` therefore carries explicit conversion constructors that every
+  exhaustive walker must handle.
 - The pure validator has no false-positive overlap warnings in its
   supported fragment, but it can miss unsupported predicate shapes.
 - One-way projection-backed satisfiability values are scalar abstractions.

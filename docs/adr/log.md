@@ -1,5 +1,9 @@
 # Bundle Update Log
 
+## 2026-12-18
+* **Update**: ADR-3: admit declared Natural wrappers to exact arithmetic and key solver variables by structural slot identity
+* **Update**: ADR-2: verify wrapper-converted register outputs on replay and version wrapper snapshot shapes
+
 ## 2026-10-02
 * **Update**: ADR-6: label SCXML arrows by sole top-level constructor and qualify same-state shared labels to prevent SCXML shadowing
 * **Update**: ADR-6: extend the readable rendering contract to the descriptive SCXML export and its keiki-scxml-v1 comment convention

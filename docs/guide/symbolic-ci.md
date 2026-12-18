@@ -132,6 +132,42 @@ therefore retain a determinism warning instead of manufacturing exclusion.
 > “not proved empty”; it includes satisfiable and inconclusive solver
 > results. Use `sat`/`symSatExt` when you require a satisfiability witness.
 
+### Proving arithmetic over declared `Natural` wrappers
+
+When registers or command fields are declared `Natural` wrappers (user
+guide, section 7.2), prove each property by showing that its violation is
+unsatisfiable, and keep a satisfiable control next to it so a vacuous guard
+cannot pass:
+
+```haskell
+describe "gap arithmetic" $ do
+  let assessed = PInCtor assessCtor
+      t = readNatural levelWitness (TInpCtorField assessCtor ZIdx)
+      h = readNatural levelWitness (TReg acceptedIx)
+      g = readNatural gapWitness (gapTerm assessCtor)
+      violation = PAnd assessed (PAnd (PCmp CmpLe t h) (PNot (PEq g (lit 0))))
+  it "translates exactly" $
+    predicateTranslationReport violation `shouldBe` ExactTranslation
+  it "never leaves a positive gap below the accepted level" $
+    verifyPredicate violation `shouldReturn` VerifiedUnsatisfiable
+  it "can reach the guarded case at all" $
+    verifyPredicate (PAnd assessed (PAnd (PCmp CmpLe t h) (PEq g (lit 0))))
+      `shouldReturn` VerifiedSatisfiable
+```
+
+Assert `ExactTranslation` first. A term that uses the wrapper's own `Num`,
+such as `tsub (TReg level) (lit (Level 1))`, reports
+`UnsupportedNaturalObservation` and makes the proof `UnverifiedOpaque`, so
+the test fails instead of passing on an over-approximation. For a failing
+property, `symSatExt` returns the counterexample's registers and command as
+wrapper values; step and replay them to confirm the result concretely.
+
+Replay-inversion analysis compares an output field of a wrapper type through
+its `Natural` value when either candidate edge builds it with
+`buildNatural`, so `checkInversionAmbiguitySymDetailed` can prove two edges
+emitting different gaps disjoint. A field that is only a bare wrapper read on
+both edges keeps its `InversionUnsupportedObservedFieldCarrier` issue.
+
 ---
 
 ## 4. Where to put it in the test tree
@@ -270,11 +306,15 @@ The check is a hard CI gate. Skip it for:
   escape — use the structural ordering guard (`PCmp` via `requireGe`
   etc.). For carriers in the symbolic numeric registry, a *computed*
   operand (a weighted sum, a derived cap) needs no escape either since
-  EP-43: write it with `tadd`/`tsub`/`tmul`. `Natural` arithmetic is a
-  deliberate exception because subtraction can throw `Underflow`; its
-  `TArith` becomes a domain-valid opaque value and is reported by
-  `warnOpaqueGuards = True`. Genuinely opaque Haskell and fractional
-  `Double`/SReal arithmetic remain outside structural translation.
+  EP-43: write it with `tadd`/`tsub`/`tmul`. `Natural` arithmetic is
+  structural too: subtraction is the total, floored subtraction, so
+  `2 - 3` is `0` in the solver as it is at runtime. A newtype over
+  `Natural` is exact once its owner declares it with `naturalWitness`
+  and the machine computes through `readNatural`, `buildNatural`,
+  `addNatural` or `subNatural` (user guide, section 7.2). The wrapper's
+  own `Num`, opaque Haskell, and fractional `Double`/SReal arithmetic
+  remain outside structural translation and are reported by
+  `warnOpaqueGuards = True`.
 - Local prototype aggregates that haven't stabilised yet. The
   check is a good signal at PR time but a bad signal during early
   drafting — false positives slow you down. Add it once the

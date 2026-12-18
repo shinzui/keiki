@@ -7,7 +7,7 @@ description: >-
 docId: ADR-2
 status: Accepted
 date: 2026-07-13
-timestamp: 2026-08-21T04:18:19Z
+timestamp: 2026-12-18T14:00:00Z
 generated:
   by: adopt-architecture-decisions/0.8.0
   at: 2026-08-04T16:35:24Z
@@ -15,7 +15,7 @@ generated:
 
 # ADR-0002: Event logs must reproduce forward state
 
-- **Plan(s):** `docs/plans/71-align-build-time-validation-with-replay-head-recoverability-cross-edge-inversion-ambiguity-and-guard-implies-input-read-checks.md`; `docs/plans/72-structured-replay-diagnostics-reconstituteeither-strict-evolve-policy-and-multi-event-outputacceptor.md`; `docs/plans/73-decide-replay-round-trip-property-harness-across-all-fixtures.md`; `docs/plans/81-expose-detailed-step-success-and-replay-attribution-traces.md`; `docs/plans/85-prove-replay-inverse-candidates-disjoint-from-shared-register-conjuncts.md`; `docs/plans/90-prove-inverse-candidate-disjointness-from-equality-anchors.md`
+- **Plan(s):** `docs/plans/71-align-build-time-validation-with-replay-head-recoverability-cross-edge-inversion-ambiguity-and-guard-implies-input-read-checks.md`; `docs/plans/72-structured-replay-diagnostics-reconstituteeither-strict-evolve-policy-and-multi-event-outputacceptor.md`; `docs/plans/73-decide-replay-round-trip-property-harness-across-all-fixtures.md`; `docs/plans/81-expose-detailed-step-success-and-replay-attribution-traces.md`; `docs/plans/85-prove-replay-inverse-candidates-disjoint-from-shared-register-conjuncts.md`; `docs/plans/90-prove-inverse-candidate-disjointness-from-equality-anchors.md`; `docs/plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers.md`
 
 ## Context
 
@@ -54,6 +54,17 @@ equality literals on unregistered carriers supply no proof. Register identity is
 position plus value type; labels are diagnostic. Unsupported command, output, arithmetic,
 projection, disjunction, negation, and opaque relationships never supply evidence, though a
 supported register contradiction remains sufficient when such conjuncts appear as siblings.
+
+An output field whose term converts through a declared `Natural` wrapper is
+derived: replay recomputes it from the recovered command and the pre-event
+registers, and rejects a mismatch. A bare register read stays observed. This
+strictness is part of the replay contract, so a history that is consistent
+with forward execution replays identically when plain `Natural` registers
+become declared wrappers, while a log whose register-derived fields were
+altered fails at the altered event. Snapshot shapes give each wrapper an
+application-owned canonical name. A shape mismatch discards the snapshot and
+replays the log; a change of arithmetic meaning under an unchanged shape
+needs a new canonical name.
 
 The primary replay API is structured and `InFlight`-aware:
 `applyEventStreamingEither`, `replayEvents`, `applyEventsEither`, and

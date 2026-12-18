@@ -2,12 +2,12 @@
 type: Improvement Request
 title: Preserve total and symbolic arithmetic for Natural wrappers
 description: Let declared Natural wrappers retain their domain identity and agree on addition and saturating subtraction during execution, replay and symbolic verification.
-timestamp: 2026-12-18T05:07:00Z
+timestamp: 2026-12-18T14:00:00Z
 generated:
   by: codex-cli/gpt-6.3-astra
   at: 2026-12-18T04:05:50Z
 requestId: IR-10
-status: accepted
+status: implemented
 targetPlan: mori://shinzui/keiki/plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers
 origin: mori://shinzui/keiei
 acceptanceCriteria:
@@ -53,8 +53,13 @@ reviews:
 # Preserve total and symbolic arithmetic for Natural wrappers
 
 [ExecPlan 92](../plans/92-preserve-total-and-symbolic-arithmetic-for-natural-wrappers.md)
-covers the runtime change, including symbolic slot identity and historical replay checks.
-Implementation is pending.
+implemented this request on 2026-12-18; it is not yet released. An owner declares a
+wrapper with `naturalWitness` in its defining module and computes through
+`readNatural`, `buildNatural`, `addNatural` and `subNatural`. Execution, replay and the
+solver agree on floored subtraction (AC-1, AC-2), and undeclared types, a wrapper's own
+`Num`, bounded types and opaque conversions stay conservative (AC-3). Solver variables are
+now keyed by structural slot identity, so same-named slots and hand-built constructor
+reads no longer share a variable. See section 7.2 of the user guide.
 
 ## Consumer need
 
