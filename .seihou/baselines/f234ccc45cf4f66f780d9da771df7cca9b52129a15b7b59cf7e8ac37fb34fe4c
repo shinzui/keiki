@@ -24,3 +24,4 @@ site-dist/
 db/
 result
 result-*
+.codex/
