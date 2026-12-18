@@ -2327,6 +2327,75 @@ constrainReplayOutputField environment headInputCtor position recovered observed
         Nothing -> pure ()
         Just symbolic -> SBV.constrain (observed SBV..== symbolic)
 
+-- | The declared evidence an aligned observed field carries, if either side
+-- constructs it explicitly with 'TNaturalBuild'.
+declaredNaturalEvidence ::
+  Term rs ci leftFields field ->
+  Term rs ci rightFields field ->
+  Maybe (NaturalWitness field)
+declaredNaturalEvidence (TNaturalBuild witness _) _ = Just witness
+declaredNaturalEvidence _ (TNaturalBuild witness _) = Just witness
+declaredNaturalEvidence _ _ = Nothing
+
+-- | 'constrainReplayOutputField' for a declared wrapper field observed
+-- through its 'Natural' scalar. A recoverable command read equates the
+-- candidate's command field with the observation, register reads and literals
+-- are accepted as observed exactly as replay accepts them, and every derived
+-- term is translated through the shared scalar view and verified.
+constrainReplayNaturalField ::
+  forall rs ci inputFields field.
+  ReplayCandidateEnvironment ->
+  InCtor ci inputFields ->
+  Int ->
+  Set Int ->
+  SBV.SInteger ->
+  NaturalWitness field ->
+  Term rs ci inputFields field ->
+  SBV.Symbolic ()
+constrainReplayNaturalField environment headInputCtor position recovered observed witness term =
+  withNaturalWitnessTypeable witness $ case term of
+    TInpCtorField inputCtor index
+      | inputCtorsDefinitelySame inputCtor headInputCtor,
+        indexPosition index `Set.notMember` recovered -> do
+          candidateInput <-
+            memoReplayFree @Natural
+              (rceShared environment)
+              (rceCandidateCache environment)
+              (replayInputVarKey @field inputCtor index)
+          SBV.constrain (observed SBV..== candidateInput)
+      | otherwise -> pure ()
+    TLit {} -> pure ()
+    TOpaqueLit {} -> pure ()
+    TReg {} -> pure ()
+    TApp1 {} -> opaque
+    TApp2 {} -> opaque
+    TArith {} -> derived
+    TFieldProj {} -> derived
+    TNaturalBuild {} -> derived
+    TNaturalRead {} -> derived
+  where
+    opaque =
+      recordInversionIssue
+        environment
+        (InversionOpaqueDerivedOutput (rceCandidate environment) position)
+    derived = do
+      scalar <-
+        translateNaturalScalar
+          ( replayNaturalTranslator
+              environment
+              (strictReplayDerivedTerm environment position)
+              ( \wrapper ->
+                  recordInversionIssue
+                    environment
+                    (InversionUnsupportedDerivedNatural (rceCandidate environment) position wrapper)
+              )
+          )
+          witness
+          term
+      case scalar of
+        Nothing -> pure ()
+        Just symbolic -> SBV.constrain (observed SBV..== symbolic)
+
 recoveredInputPosition ::
   InCtor ci inputFields ->
   Set Int ->
@@ -2381,17 +2450,43 @@ constrainAlignedOutputFields leftEnvironment leftInputCtor leftFields rightEnvir
       (OFCons rightTerm rightRest)
       (WireFieldsAlignedCons restAlignment) = do
         case discoverSym @field of
-          Nothing ->
-            liftIO
-              ( modifyIORef'
-                  (rceIssues leftEnvironment)
-                  ( ++
-                      [ InversionUnsupportedObservedFieldCarrier
-                          position
-                          (SomeTypeRep (typeRep @field))
-                      ]
-                  )
-              )
+          Nothing -> case declaredNaturalEvidence leftTerm rightTerm of
+            -- A declared wrapper reaches the observed field only through a
+            -- term that carries its evidence: a 'TNaturalBuild' at the top
+            -- of either aligned field. The observed value is then compared
+            -- through its 'Natural' scalar, which the owner's declaration
+            -- promises agrees with the wrapper's own equality.
+            Just witness -> do
+              observed <- freshReplayFree @Natural (rceShared leftEnvironment)
+              constrainReplayNaturalField
+                leftEnvironment
+                leftInputCtor
+                position
+                leftRecovered
+                observed
+                witness
+                leftTerm
+              constrainReplayNaturalField
+                rightEnvironment
+                rightInputCtor
+                position
+                rightRecovered
+                observed
+                witness
+                rightTerm
+            -- A bare register or command read of an undeclared or unwitnessed
+            -- carrier adds no equality, so it cannot tie the candidates.
+            Nothing ->
+              liftIO
+                ( modifyIORef'
+                    (rceIssues leftEnvironment)
+                    ( ++
+                        [ InversionUnsupportedObservedFieldCarrier
+                            position
+                            (SomeTypeRep (typeRep @field))
+                        ]
+                    )
+                )
           Just SymDict -> do
             observed <- freshReplayFree @field (rceShared leftEnvironment)
             constrainReplayOutputField

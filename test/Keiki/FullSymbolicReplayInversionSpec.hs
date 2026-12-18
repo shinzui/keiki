@@ -7,14 +7,18 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Proxy (Proxy (..))
 import GHC.Generics (Generic)
 import Keiki.Core
+import Keiki.Fixtures.NaturalWrappers (Gap, Level, gapWitness, level, levelWitness)
 import Keiki.Generics
   ( FieldsOf,
     RegFieldsOf,
+    mkInCtorRecordVia,
     mkInCtorVia,
     mkWireCtor0Via,
+    mkWireCtorRecordVia,
     mkWireCtorVia,
   )
 import Keiki.Symbolic
+import Numeric.Natural (Natural)
 import Test.Hspec
 
 data AmountData = AmountData {amount :: Int}
@@ -75,6 +79,43 @@ instance ExactFieldProjection FlagProjection where
 
 data Vertex = Only
   deriving stock (Eq, Show, Enum, Bounded)
+
+-- * Declared Natural wrapper fixtures (IR-10) ---------------------------
+
+-- | An event carrying the recovered amount and a derived 'Gap'.
+data GapEvent = GapRecorded {recoveredAmount :: Int, recordedGap :: Gap}
+  deriving stock (Eq, Show, Generic)
+
+wireGapRecorded :: WireCtor GapEvent (Int, (Gap, ()))
+wireGapRecorded = mkWireCtorRecordVia @"GapRecorded"
+
+type LevelPairRegs = '[ '("first", Level), '("second", Level)]
+
+levelPairRegs :: RegFile LevelPairRegs
+levelPairRegs =
+  RCons (Proxy @"first") (level 0) (RCons (Proxy @"second") (level 0) RNil)
+
+firstLevel, secondLevel :: Term LevelPairRegs Command ifs Natural
+firstLevel = readNatural levelWitness (TReg ZIdx)
+secondLevel = readNatural levelWitness (TReg (SIdx ZIdx))
+
+-- | The recovered amount and a gap computed only from the shared registers.
+gapRecordedWith :: Term LevelPairRegs Command AmountFields Natural -> OutTerm LevelPairRegs Command GapEvent
+gapRecordedWith scalar =
+  pack inSubmit wireGapRecorded (submitAmount *: buildNatural gapWitness scalar *: oNil)
+
+-- | A command whose only field is a declared wrapper, emitted directly.
+data LevelCommand = SubmitLevel {submitted :: Level}
+  deriving stock (Eq, Show, Generic)
+
+data LevelEvent = LevelRecorded {recordedLevel :: Level}
+  deriving stock (Eq, Show, Generic)
+
+inSubmitLevel :: InCtor LevelCommand '[ '("submitted", Level)]
+inSubmitLevel = mkInCtorRecordVia @"SubmitLevel"
+
+wireLevelRecorded :: WireCtor LevelEvent (Level, ())
+wireLevelRecorded = mkWireCtorRecordVia @"LevelRecorded"
 
 data PairVertex = RegisterVertex | StructuralVertex
   deriving stock (Eq, Show, Enum, Bounded)
@@ -484,6 +525,90 @@ spec = describe "full symbolic replay inversion" $ do
     detail <- onlyDetail <$> checkInversionAmbiguitySymDetailed transducer
     iadSolverStatus detail `shouldBe` InversionSolverUnsatisfiable
     any concreteDoubleCandidate events `shouldBe` False
+
+  describe "declared Natural wrappers (IR-10)" $ do
+    let wrapperMachine outgoing =
+          SymTransducer
+            { edgesOut = \Only -> outgoing,
+              initial = Only,
+              initialRegs = levelPairRegs,
+              isFinal = const True
+            }
+        baseGap = tsub firstLevel secondLevel
+
+    it "proves a register-dependent gap and the same gap plus one disjoint" $ do
+      let transducer =
+            wrapperMachine
+              [ edge Live (PInCtor inSubmit) (gapRecordedWith baseGap),
+                edge Live (PInCtor inSubmit) (gapRecordedWith (tadd baseGap (lit 1)))
+              ]
+      length (inversionAmbiguityWarnings transducer) `shouldBe` 1
+      detail <- onlyDetail <$> checkInversionAmbiguitySymDetailed transducer
+      iadTranslationIssues detail `shouldBe` []
+      iadSolverStatus detail `shouldBe` InversionSolverUnsatisfiable
+      iadVerdict detail `shouldBe` InversionProvedDisjoint
+      checkInversionAmbiguitySym transducer `shouldReturn` []
+
+    it "retains the ambiguity when both gaps can meet at the floor" $ do
+      let transducer =
+            wrapperMachine
+              [ edge Live (PInCtor inSubmit) (gapRecordedWith baseGap),
+                edge Live (PInCtor inSubmit) (gapRecordedWith (tsub (tadd firstLevel (lit 1)) secondLevel))
+              ]
+      detail <- onlyDetail <$> checkInversionAmbiguitySymDetailed transducer
+      iadTranslationIssues detail `shouldBe` []
+      iadSolverStatus detail `shouldBe` InversionSolverSatisfiable
+      iadVerdict detail `shouldBe` InversionNotProvedDisjoint
+      length <$> checkInversionAmbiguitySym transducer `shouldReturn` 1
+
+    it "proves disjointness from a wrapped guard over the shared registers" $ do
+      let output = gapRecordedWith baseGap
+          high = PAnd (PInCtor inSubmit) (PCmp CmpGt firstLevel (lit 5))
+          low = PAnd (PInCtor inSubmit) (PCmp CmpLe firstLevel (lit 5))
+          transducer = wrapperMachine [edge Live high output, edge Live low output]
+      detail <- onlyDetail <$> checkInversionAmbiguitySymDetailed transducer
+      iadTranslationIssues detail `shouldBe` []
+      iadVerdict detail `shouldBe` InversionProvedDisjoint
+
+    it "does not tie candidate commands through a bare wrapper read" $ do
+      let submittedLevel = readNatural levelWitness (TInpCtorField inSubmitLevel ZIdx)
+          output = pack inSubmitLevel wireLevelRecorded (TInpCtorField inSubmitLevel ZIdx *: oNil)
+          high = PAnd (PInCtor inSubmitLevel) (PCmp CmpGt submittedLevel (lit (5 :: Natural)))
+          low = PAnd (PInCtor inSubmitLevel) (PCmp CmpLe submittedLevel (lit 5))
+          transducer =
+            SymTransducer
+              { edgesOut = \Only ->
+                  [ Edge high UKeep [output] Only Live,
+                    Edge low UKeep [output] Only Live
+                  ],
+                initial = Only,
+                initialRegs = RNil,
+                isFinal = const True
+              }
+      detail <- onlyDetail <$> checkInversionAmbiguitySymDetailed transducer
+      iadTranslationIssues detail
+        `shouldSatisfy` any (\case InversionUnsupportedObservedFieldCarrier 0 _ -> True; _ -> False)
+      iadSolverStatus detail `shouldBe` InversionSolverSatisfiable
+      length <$> checkInversionAmbiguitySym transducer `shouldReturn` 1
+
+    it "widens wrapper Num arithmetic in a derived field" $ do
+      let viaNum =
+            pack
+              inSubmit
+              wireGapRecorded
+              ( submitAmount
+                  *: buildNatural gapWitness (readNatural levelWitness (tsub (TReg ZIdx) (TReg (SIdx ZIdx))))
+                  *: oNil
+              )
+          transducer =
+            wrapperMachine
+              [ edge Live (PInCtor inSubmit) (gapRecordedWith baseGap),
+                edge Live (PInCtor inSubmit) viaNum
+              ]
+      detail <- onlyDetail <$> checkInversionAmbiguitySymDetailed transducer
+      iadTranslationIssues detail
+        `shouldSatisfy` any (\case InversionUnsupportedDerivedNatural InversionCandidateB 1 _ -> True; _ -> False)
+      iadVerdict detail `shouldBe` InversionNotProvedDisjoint
 
 infixr 3 &&&
 

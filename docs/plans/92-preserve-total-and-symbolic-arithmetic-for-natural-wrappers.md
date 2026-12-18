@@ -68,7 +68,14 @@ Neither release nor changes to consumer repositories are part of this plan.
   0, 1, 2, 0, prefix replay, tamper rejection and `VerifiedUnsatisfiable` negations of
   both increment claims. The strict `-Werror=incomplete-patterns` build passes and
   `cabal test all` passed with 760, 127, 104 and 13 examples.
-- [ ] 3. Level subtraction, explicit gap construction and every symbolic path agree, including negative controls.
+- [x] 3. Level subtraction, explicit gap construction and every symbolic path agree, including negative controls.
+  Completed 2026-12-18. The Level and Gap machine in `test/Keiki/NaturalWrapperSpec.hs`
+  matches the floored `Integer` oracle for the listed cases, `2^130` operands and 100
+  random pairs, forward and by replay. All three violations are `VerifiedUnsatisfiable`
+  under an exact translation, both sides are satisfiable, and the `2 − 3` counterexample
+  replays to `Gap 0`. Four new inversion examples fail without the observed-field evidence
+  and pass with it. `just compile-fail-check` accepts all 11 fixtures and `cabal test all`
+  passed with 779, 127, 104 and 13 examples.
 - [ ] 4. Complete histories, snapshot recovery and composed machines preserve the result, with public guidance and regression evidence.
 
 
@@ -120,6 +127,15 @@ error. `recomputeDerivedFields` is one example: its wildcard keeps the observed 
 which would let a tampered converted field pass replay unverified.
 
 
+During Milestone 1 a hand-built constructor test exposed a second name-keyed
+conflation, outside field identity. `PInCtor` fallback atoms for constructors built
+with `unavailableInCtor` are shared by diagnostic name, so two hand-built constructors
+named alike are one atom and `symSatExt` may rebuild the wrong one. The concrete recheck
+then discards the witness, so this costs a witness, not soundness of `symSatExt`, but
+`symIsBot` can still prove such a pair exclusive by name. The behavior is documented on
+`seInputFallbackCache` and predates this plan. The IR-10 tests give their hand-built
+constructors distinct names and check same-named field reads at the solver level instead.
+
 ## Decision Log
 
 
@@ -158,6 +174,22 @@ On 2026-12-18 a review chose a new dedicated baseline machine for the historical
 comparison in Milestone 4. No shared plain `Natural` fixture exists to freeze, and
 editing an inline spec machine would weaken the tests that guard current behavior.
 
+
+On 2026-12-18, during Milestone 3, we chose that an aligned observed field of a
+wrapper type carries evidence when either candidate's term has a `TNaturalBuild` at its
+top, and that the witness then reads both sides. A witness is unique per type because
+its role is nominal, both candidates emit the same event, and the owner promises that the
+wrapper's equality agrees with the scalar. When neither side constructs the field, as
+with a target emitted by a bare command read on both edges, the field keeps its
+`InversionUnsupportedObservedFieldCarrier` issue and adds no equality.
+
+On 2026-12-18, during Milestone 2, we added `withNaturalWitnessTypeable`,
+`naturalWitnessToNatural`, `naturalWitnessFromNatural` and `naturalWitnessTypeRep` to the
+`Keiki.Core` exports. The solver and renderer need the wrapper's runtime type and
+conversions without the sealed data constructor. None of them can produce a witness.
+The conformance checks are `checkNaturalWitnessValue` for an owner value's round trip
+and `checkNaturalWitnessNatural`, which also applies the owner's validity predicate, so
+a bounded type fails it.
 
 ## Outcomes & Retrospective
 

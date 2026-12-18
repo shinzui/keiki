@@ -63,11 +63,17 @@ reviews-validate:
 
 # Every fixture must fail for its named evidence-boundary reason. Keeping the
 # expectation table exhaustive makes a newly-added fixture fail this gate until
-# its intended rejection is reviewed explicitly.
+# its intended rejection is reviewed explicitly. Helper modules a fixture
+# imports live in test/compile-fail/support/, which the fixture glob skips.
 compile-fail-check:
     #!/usr/bin/env zsh
     set -eu
     typeset -A expected=(
+      NaturalMismatchedDestination.hs "Couldn't match type ‘Gap’ with ‘Count’"
+      NaturalMixedOperands.hs "Couldn't match expected type ‘Count’ with actual type ‘Revision’"
+      NaturalWitnessCoerce.hs "Couldn't match type ‘Count’ with ‘Revision’"
+      NaturalWitnessNonNatural.hs "Couldn't match representation of type ‘Integer’"
+      NaturalWitnessOutsideOwner.hs "The data constructor ‘AbstractCount.Count’"
       OmittedInCtorSchema.hs "non-bidirectional pattern synonym ‘InCtor’"
       OmittedWireSchema.hs "non-bidirectional pattern synonym ‘WireCtor’"
       TrustedConstructorCapability.hs "hidden module in the package"
@@ -81,7 +87,7 @@ compile-fail-check:
       name=${fixture:t}
       token=${expected[$name]-}
       [[ -n $token ]] || { print -u2 "missing expected token for $fixture"; exit 1; }
-      if output=$(cabal exec -- ghc -fno-code -XGHC2024 -package keiki "$fixture" 2>&1); then
+      if output=$(cabal exec -- ghc -fno-code -XGHC2024 -package keiki -itest/compile-fail/support "$fixture" 2>&1); then
         print -u2 "unexpected success: $fixture"
         exit 1
       fi
