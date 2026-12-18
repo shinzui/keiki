@@ -40,6 +40,7 @@ module Keiki.CollectionSpike (spec) where
 
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+
 -- Real keiki, used only to demonstrate the scalar path is untouched (INV5).
 import Keiki.Core (RegFile (..), Term (TLit), evalTerm)
 import Test.Hspec

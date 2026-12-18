@@ -43,6 +43,7 @@ import Data.Time.Clock (UTCTime)
 import Data.Word (Word32)
 import GHC.Generics (Generic)
 import GHC.TypeLits (KnownSymbol)
+
 -- Arbitrary UTCTime, Text, etc.
 
 import Keiki.Core (RegFile (..), Slot)

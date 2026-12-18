@@ -1,22 +1,27 @@
 cabal-version: 3.0
-name:          jitsurei
-version:       0.1.0.0
-synopsis:      Worked examples (実例) for the keiki library.
-license:       BSD-3-Clause
-author:        Nadeem Bitar
-maintainer:    nadeem@gmail.com
-copyright:     2026 Nadeem Bitar
-category:      Control
-build-type:    Simple
-tested-with:   GHC >=9.12 && <9.13
+name: jitsurei
+version: 0.1.0.0
+synopsis: Worked examples (実例) for the keiki library.
+license: BSD-3-Clause
+author: Nadeem Bitar
+maintainer: nadeem@gmail.com
+copyright: 2026 Nadeem Bitar
+category: Control
+build-type: Simple
+tested-with: ghc >=9.12 && <9.13
 
 common warnings
   ghc-options:
-    -Wall -Wcompat -Widentities -Wincomplete-record-updates
-    -Wincomplete-uni-patterns -Wpartial-fields -Wredundant-constraints
+    -Wall
+    -Wcompat
+    -Widentities
+    -Wincomplete-record-updates
+    -Wincomplete-uni-patterns
+    -Wpartial-fields
+    -Wredundant-constraints
 
 common shared-extensions
-  default-language:   GHC2024
+  default-language: GHC2024
   default-extensions:
     AllowAmbiguousTypes
     DuplicateRecordFields
@@ -27,7 +32,7 @@ common shared-extensions
     UndecidableInstances
 
 library
-  import:          warnings, shared-extensions
+  import: warnings, shared-extensions
   exposed-modules:
     Jitsurei.CoreBankingSync
     Jitsurei.EmailDelivery
@@ -38,19 +43,19 @@ library
     Jitsurei.UserRegistration
     Jitsurei.UserRegistrationV0
 
-  hs-source-dirs:  src
+  hs-source-dirs: src
   build-depends:
-    , base   ^>=4.21
-    , keiki
-    , sbv    >=11.7  && <15
-    , text   ^>=2.1
-    , time   ^>=1.14
+    base ^>=4.21,
+    keiki,
+    sbv >=11.7 && <15,
+    text ^>=2.1,
+    time ^>=1.14,
 
 test-suite jitsurei-test
-  import:         warnings, shared-extensions
-  type:           exitcode-stdio-1.0
+  import: warnings, shared-extensions
+  type: exitcode-stdio-1.0
   hs-source-dirs: test
-  main-is:        Spec.hs
+  main-is: Spec.hs
   other-modules:
     Jitsurei.CoreBankingSyncSpec
     Jitsurei.EmailDeliveryBuilderSpec
@@ -75,25 +80,28 @@ test-suite jitsurei-test
     Jitsurei.UserRegistrationViewSpec
 
   build-depends:
-    , base        ^>=4.21
-    , hspec       ^>=2.11
-    , jitsurei
-    , keiki
-    , QuickCheck  ^>=2.15
-    , sbv         >=11.7  && <15
-    , text        ^>=2.1
-    , time        ^>=1.14
+    QuickCheck ^>=2.15,
+    base ^>=4.21,
+    hspec ^>=2.11,
+    jitsurei,
+    keiki,
+    sbv >=11.7 && <15,
+    text ^>=2.1,
+    time ^>=1.14,
 
 benchmark keiki-bench
-  import:         warnings, shared-extensions
-  type:           exitcode-stdio-1.0
+  import: warnings, shared-extensions
+  type: exitcode-stdio-1.0
   hs-source-dirs: bench
-  main-is:        Bench.hs
-  ghc-options:    -with-rtsopts=-A32m -fproc-alignment=64
+  main-is: Bench.hs
+  ghc-options:
+    -with-rtsopts=-A32m
+    -fproc-alignment=64
+
   build-depends:
-    , base         ^>=4.21
-    , jitsurei
-    , keiki
-    , tasty-bench  >=0.4   && <0.6
-    , text         ^>=2.1
-    , time         ^>=1.14
+    base ^>=4.21,
+    jitsurei,
+    keiki,
+    tasty-bench >=0.4 && <0.6,
+    text ^>=2.1,
+    time ^>=1.14,

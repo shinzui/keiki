@@ -52,6 +52,7 @@ import Data.Aeson qualified as Aeson
 import Data.Aeson.Encoding qualified as AesonEnc
 import Data.Proxy (Proxy (..))
 import GHC.TypeLits (KnownSymbol)
+
 -- Arbitrary UTCTime, Text, etc.
 
 import Keiki.Codec.JSON
