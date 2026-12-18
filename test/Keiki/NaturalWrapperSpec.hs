@@ -27,8 +27,10 @@ import Data.Either (isLeft)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Proxy (Proxy (..))
 import GHC.Generics (Generic)
+import Keiki.Fixtures.NaturalHistory qualified as History
 import Keiki.Fixtures.NaturalWrappers
 import Keiki.Generics (mkInCtorRecordVia, mkWireCtor0Via, mkWireCtorRecordVia)
+import Keiki.Shape (regFileShapeHash)
 import Keiki.Symbolic
 import Numeric.Natural (Natural)
 import Test.Hspec
@@ -292,6 +294,7 @@ spec :: Spec
 spec = do
   levelSpec
   controlSpec
+  historySpec
   describe "Count increment end to end (IR-10)" $ do
     it "validates with default options" $
       validateTransducer defaultValidationOptions counterMachine `shouldSatisfy` null
@@ -478,3 +481,107 @@ controlSpec = describe "unsupported representations stay conservative (IR-10)" $
     isProjectionPlacementWarning warning = case warning of
       ProjectionOutsideGuard {} -> True
       _ -> False
+
+-- * Replay compatibility with plain Natural (Milestone 4) ------------------
+
+-- | The commands that produce 'History.frozenHistory'.
+historyCommands :: [History.LedgerCmd]
+historyCommands =
+  [ History.Deposit 10,
+    History.Deposit 5,
+    History.Withdraw 7,
+    History.Withdraw 20,
+    History.Deposit 3
+  ]
+
+-- | Replay a log from a seed state and normalize the final registers.
+replayNormalized ::
+  SymTransducer (HsPred rs History.LedgerCmd) rs History.LedgerVertex History.LedgerCmd History.LedgerEvent ->
+  (RegFile rs -> (Natural, Natural)) ->
+  (History.LedgerVertex, RegFile rs) ->
+  [History.LedgerEvent] ->
+  Either String (Natural, Natural)
+replayNormalized machine normalize seed events =
+  case applyEventsEither machine seed events of
+    Left failure -> Left (show failure)
+    Right (_, registers) -> Right (normalize registers)
+
+-- | Replay every prefix of the frozen history, then resume each saved prefix
+-- state with the remaining suffix.
+checkFrozenHistory ::
+  SymTransducer (HsPred rs History.LedgerCmd) rs History.LedgerVertex History.LedgerCmd History.LedgerEvent ->
+  (RegFile rs -> (Natural, Natural)) ->
+  Expectation
+checkFrozenHistory machine normalize = do
+  let seed = (initial machine, initialRegs machine)
+      prefixes = [take size History.frozenHistory | size <- [0 .. length History.frozenHistory]]
+  map (replayNormalized machine normalize seed) prefixes
+    `shouldBe` map Right History.frozenStates
+  sequence_
+    [ case applyEventsEither machine seed (take size History.frozenHistory) of
+        Left failure -> expectationFailure (show failure)
+        Right snapshot ->
+          replayNormalized machine normalize snapshot (drop size History.frozenHistory)
+            `shouldBe` Right (last History.frozenStates)
+    | size <- [0 .. length History.frozenHistory]
+    ]
+
+-- | Run the history commands forward and return the emitted log.
+forwardLog ::
+  SymTransducer (HsPred rs History.LedgerCmd) rs History.LedgerVertex History.LedgerCmd History.LedgerEvent ->
+  Either String [History.LedgerEvent]
+forwardLog machine = go (initial machine, initialRegs machine) historyCommands
+  where
+    go _ [] = Right []
+    go current (command : rest) =
+      case stepEither machine current command of
+        Left failure -> Left (show failure)
+        Right (vertex, registers, events) -> (events <>) <$> go (vertex, registers) rest
+
+historySpec :: Spec
+historySpec = describe "replay compatibility with plain Natural (IR-10)" $ do
+  it "confirms the frozen history against the plain machine first" $ do
+    forwardLog History.plainLedger `shouldBe` Right History.frozenHistory
+    checkFrozenHistory History.plainLedger History.plainNormalize
+
+  it "replays the same history through the wrapped machine to the same values" $ do
+    validateTransducer defaultValidationOptions History.wrappedLedger `shouldSatisfy` null
+    forwardLog History.wrappedLedger `shouldBe` Right History.frozenHistory
+    checkFrozenHistory History.wrappedLedger History.wrappedNormalize
+
+  it "keeps snapshots apart by shape, so a mismatch replays the log instead" $ do
+    let plainShape = regFileShapeHash (Proxy @History.PlainRegs)
+        wrappedShape = regFileShapeHash (Proxy @History.WrappedRegs)
+    plainShape `shouldSatisfy` (/= wrappedShape)
+    -- A snapshot saved by the plain machine carries 'plainShape'. The wrapped
+    -- machine discards it and replays the whole log instead.
+    replayNormalized
+      History.wrappedLedger
+      History.wrappedNormalize
+      (initial History.wrappedLedger, initialRegs History.wrappedLedger)
+      History.frozenHistory
+      `shouldBe` Right (last History.frozenStates)
+
+  it "verifies a wrapped register output that the plain machine accepts as observed" $ do
+    let tampered = case History.frozenHistory of
+          first : History.Deposited depositAmount _ : rest -> first : History.Deposited depositAmount 11 : rest
+          other -> other
+    tampered `shouldSatisfy` (/= History.frozenHistory)
+    replayNormalized
+      History.plainLedger
+      History.plainNormalize
+      (initial History.plainLedger, initialRegs History.plainLedger)
+      tampered
+      `shouldBe` Right (last History.frozenStates)
+    case applyEventsEither History.wrappedLedger (initial History.wrappedLedger, initialRegs History.wrappedLedger) tampered of
+      Left failure -> replayFailedIndex failure `shouldBe` 1
+      Right _ -> expectationFailure "the wrapped machine accepted a tampered register output"
+
+  it "keeps a legacy type's own subtraction" $ do
+    let seed = (initial History.legacyMachine, initialRegs History.legacyMachine)
+    case stepEither History.legacyMachine seed (History.Deposit 6) of
+      Left failure -> expectationFailure (show failure)
+      Right (_, registers, events) -> do
+        registers ! ZIdx `shouldBe` History.Legacy 2
+        fmap ((! ZIdx) . snd) (applyEventsEither History.legacyMachine seed events)
+          `shouldBe` Right (History.Legacy 2)

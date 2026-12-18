@@ -23,8 +23,22 @@ module Keiki.Fixtures.NaturalWrappers
   )
 where
 
+import Data.Text qualified as Text
+import Keiki.Shape (CanonicalTypeName (..))
 import Keiki.Symbolic (NaturalWitness, Sym, naturalWitness)
 import Numeric.Natural (Natural)
+
+-- Snapshot shape names are application-owned. Each wrapper gets its own name,
+-- so a register file of 'Level' never matches one of plain 'Natural' or 'Gap'.
+
+instance CanonicalTypeName Count where
+  canonicalTypeName _ = Text.pack "Count-v1"
+
+instance CanonicalTypeName Level where
+  canonicalTypeName _ = Text.pack "Level-v1"
+
+instance CanonicalTypeName Gap where
+  canonicalTypeName _ = Text.pack "Gap-v1"
 
 -- | A criterion count. Its derived 'Num' is the ordinary partial 'Natural'
 -- arithmetic, which Keiki deliberately never consults for exact proofs.

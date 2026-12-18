@@ -14,13 +14,20 @@ import Keiki.Core
     RegFile (..),
     Term (..),
     Update (..),
+    buildNatural,
+    combine,
     inpProj,
+    lit,
     opaqueLit,
+    readNatural,
     regProj,
+    tsub,
     unavailableInCtor,
   )
 import Keiki.FieldProjSpec qualified as FieldProj
+import Keiki.Fixtures.NaturalWrappers (Gap, Level, gapWitness, level, levelWitness)
 import Keiki.Internal.Slots (IndexN (..))
+import Keiki.NaturalWrapperSpec qualified as Wrappers
 import Keiki.Render.Pretty (prettyPred, prettyTerm, prettyUpdate)
 import Test.Hspec
 
@@ -101,6 +108,32 @@ spec = do
             Term '[] FieldProj.DocCmd FieldProj.NewDocFields T.Text
         )
         `shouldBe` T.pack "NewDoc.doc.contentHash"
+
+  describe "declared Natural wrappers (IR-10)" $ do
+    it "reads a wrapper transparently and names an explicit gap construction" $
+      prettyTerm (Wrappers.gapTerm Wrappers.assessCtor)
+        `shouldBe` T.pack "Gap((Assess.target - accepted))"
+    it "keeps a redacted operand redacted inside the construction" $
+      prettyTerm
+        ( buildNatural
+            gapWitness
+            ( tsub
+                (readNatural levelWitness (opaqueLit (level 3)))
+                (readNatural levelWitness (TReg Wrappers.acceptedIx))
+            ) ::
+            Term Wrappers.LevelRegs Wrappers.LevelCmd '[] Gap
+        )
+        `shouldBe` T.pack "Gap((<lit> - accepted))"
+    it "renders a wrapper literal from its value" $
+      prettyTerm (lit (level 3) :: Term Wrappers.LevelRegs Wrappers.LevelCmd '[] Level)
+        `shouldBe` T.pack "Level 3"
+    it "renders a grouped level and gap write" $
+      prettyUpdate
+        ( combine
+            (USet IZ (TInpCtorField Wrappers.acceptCtor ZIdx))
+            (USet (IS IZ) (Wrappers.gapTerm Wrappers.acceptCtor))
+        )
+        `shouldBe` T.pack "accepted := Accept.target, gap := Gap((Accept.target - accepted))"
 
   describe "prettyPred" $ do
     it "renders PTop / PBot" $ do

@@ -15,6 +15,8 @@ import Data.Time.Clock (UTCTime)
 import Data.Word (Word16, Word32, Word64, Word8)
 import GHC.Generics (Generic)
 import GHC.TypeLits (Symbol)
+import Keiki.Fixtures.NaturalHistory (Legacy)
+import Keiki.Fixtures.NaturalWrappers (Gap, Level)
 import Keiki.Shape
   ( CanonicalStateShape (..),
     CanonicalTypeName (..),
@@ -27,6 +29,13 @@ import Keiki.Shape
 import Numeric.Natural (Natural)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
 import Type.Reflection (someTypeRep)
+
+-- | A declared replacement for 'Legacy' that reuses its canonical name. The
+-- shape hash cannot see that the arithmetic changed.
+data DeclaredDistance
+
+instance CanonicalTypeName DeclaredDistance where
+  canonicalTypeName _ = T.pack "Legacy-v1"
 
 data ApplicationType
 
@@ -164,6 +173,21 @@ spec = do
       regFileShapeCanonical
         (Proxy @('[ '("application", Maybe ApplicationType)] :: [(Symbol, Type)]))
         `shouldBe` T.pack "application:Maybe(ApplicationType-v1);regfile:0"
+
+  describe "declared Natural wrappers (IR-10)" $ do
+    it "gives each wrapper its own canonical slot identity" $ do
+      regFileShapeCanonical (Proxy @('[ '("gap", Gap)] :: [(Symbol, Type)]))
+        `shouldBe` T.pack "gap:Gap-v1;regfile:0"
+      let natural = regFileShapeHash (Proxy @('[ '("gap", Natural)] :: [(Symbol, Type)]))
+          wrapped = regFileShapeHash (Proxy @('[ '("gap", Gap)] :: [(Symbol, Type)]))
+          other = regFileShapeHash (Proxy @('[ '("gap", Level)] :: [(Symbol, Type)]))
+      natural `shouldSatisfy` (/= wrapped)
+      wrapped `shouldSatisfy` (/= other)
+      natural `shouldSatisfy` (/= other)
+
+    it "cannot see a change of arithmetic meaning under the same canonical name" $
+      regFileShapeHash (Proxy @('[ '("distance", Legacy)] :: [(Symbol, Type)]))
+        `shouldBe` regFileShapeHash (Proxy @('[ '("distance", DeclaredDistance)] :: [(Symbol, Type)]))
 
   describe "regFileShapeHash" $ do
     it "produces the pinned SHA-256 of \"regfile:0\" for the empty list" $

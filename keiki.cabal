@@ -141,6 +141,8 @@ test-suite keiki-test
     Keiki.Fixtures.ComposeStateful
     Keiki.Fixtures.CounterPipeline
     Keiki.Fixtures.EmailDelivery
+    Keiki.Fixtures.GapLedger
+    Keiki.Fixtures.NaturalHistory
     Keiki.Fixtures.NaturalWrappers
     Keiki.Fixtures.RegisterEmission
     Keiki.Fixtures.SplitCoverage
