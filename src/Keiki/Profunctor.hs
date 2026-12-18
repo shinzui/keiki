@@ -774,6 +774,8 @@ firstSym t =
         goTerm (TApp1 h a) = TApp1 h (goTerm a)
         goTerm (TApp2 h a b) = TApp2 h (goTerm a) (goTerm b)
         goTerm (TArith op a b) = TArith op (goTerm a) (goTerm b)
+        goTerm (TNaturalRead witness a) = TNaturalRead witness (goTerm a)
+        goTerm (TNaturalBuild witness a) = TNaturalBuild witness (goTerm a)
         goTerm (TFieldProj witness base) =
           TFieldProj witness $ case base of
             PBReg ix -> PBReg ix
@@ -966,6 +968,8 @@ contraTerm f = go
     go (TApp1 h a) = TApp1 h (go a)
     go (TApp2 h a b) = TApp2 h (go a) (go b)
     go (TArith op a b) = TArith op (go a) (go b)
+    go (TNaturalRead witness a) = TNaturalRead witness (go a)
+    go (TNaturalBuild witness a) = TNaturalBuild witness (go a)
     go (TFieldProj witness base) =
       TFieldProj witness $ case base of
         PBReg ix -> PBReg ix
@@ -982,6 +986,8 @@ contraMaybeTerm f = go
     go (TApp1 h a) = TApp1 h (go a)
     go (TApp2 h a b) = TApp2 h (go a) (go b)
     go (TArith op a b) = TArith op (go a) (go b)
+    go (TNaturalRead witness a) = TNaturalRead witness (go a)
+    go (TNaturalBuild witness a) = TNaturalBuild witness (go a)
     go (TFieldProj witness base) =
       TFieldProj witness $ case base of
         PBReg ix -> PBReg ix

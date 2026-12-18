@@ -270,6 +270,8 @@ weakenLTerm (TInpCtorField ic ix) = TInpCtorField ic ix
 weakenLTerm (TApp1 f t) = TApp1 f (weakenLTerm @rs1 @rs2 t)
 weakenLTerm (TArith op a b) =
   TArith op (weakenLTerm @rs1 @rs2 a) (weakenLTerm @rs1 @rs2 b)
+weakenLTerm (TNaturalRead witness t) = TNaturalRead witness (weakenLTerm @rs1 @rs2 t)
+weakenLTerm (TNaturalBuild witness t) = TNaturalBuild witness (weakenLTerm @rs1 @rs2 t)
 weakenLTerm (TApp2 f a b) =
   TApp2
     f
@@ -348,6 +350,8 @@ weakenRTerm (TInpCtorField ic ix) = TInpCtorField ic ix
 weakenRTerm (TApp1 f t) = TApp1 f (weakenRTerm @rs1 @rs2 t)
 weakenRTerm (TArith op a b) =
   TArith op (weakenRTerm @rs1 @rs2 a) (weakenRTerm @rs1 @rs2 b)
+weakenRTerm (TNaturalRead witness t) = TNaturalRead witness (weakenRTerm @rs1 @rs2 t)
+weakenRTerm (TNaturalBuild witness t) = TNaturalBuild witness (weakenRTerm @rs1 @rs2 t)
 weakenRTerm (TApp2 f a b) =
   TApp2
     f
@@ -492,6 +496,8 @@ termHasCtorMismatch expected (TApp2 _ a b) =
 termHasCtorMismatch _ (TFieldProj _ (PBReg _)) = False
 termHasCtorMismatch expected (TFieldProj _ (PBInp inputCtor _)) =
   not (inputCtorAlignsWire inputCtor expected)
+termHasCtorMismatch expected (TNaturalRead _ term) = termHasCtorMismatch expected term
+termHasCtorMismatch expected (TNaturalBuild _ term) = termHasCtorMismatch expected term
 
 inputCtorAlignsWire :: InCtor carrier inputFields -> WireCtor carrier wireFields -> Bool
 inputCtorAlignsWire inputCtor wireCtor =
@@ -529,6 +535,10 @@ substTerm (TFieldProj witness (PBInp ic2 ix2)) o1 =
 substTerm (TApp1 f t) o1 = TApp1 f (substTerm @rs1 @rs2 t o1)
 substTerm (TArith op a b) o1 =
   TArith op (substTerm @rs1 @rs2 a o1) (substTerm @rs1 @rs2 b o1)
+substTerm (TNaturalRead witness t) o1 =
+  TNaturalRead witness (substTerm @rs1 @rs2 t o1)
+substTerm (TNaturalBuild witness t) o1 =
+  TNaturalBuild witness (substTerm @rs1 @rs2 t o1)
 substTerm (TApp2 f a b) o1 =
   TApp2
     f
@@ -845,6 +855,10 @@ liftLTermAlt (TInpCtorField ic ix) = TInpCtorField (leftInCtor ic) ix
 liftLTermAlt (TApp1 f t) = TApp1 f (liftLTermAlt @rs @ci1 @ci2 t)
 liftLTermAlt (TArith op a b) =
   TArith op (liftLTermAlt @rs @ci1 @ci2 a) (liftLTermAlt @rs @ci1 @ci2 b)
+liftLTermAlt (TNaturalRead witness t) =
+  TNaturalRead witness (liftLTermAlt @rs @ci1 @ci2 t)
+liftLTermAlt (TNaturalBuild witness t) =
+  TNaturalBuild witness (liftLTermAlt @rs @ci1 @ci2 t)
 liftLTermAlt (TApp2 f a b) =
   TApp2 f (liftLTermAlt @rs @ci1 @ci2 a) (liftLTermAlt @rs @ci1 @ci2 b)
 liftLTermAlt (TFieldProj witness base) =
@@ -864,6 +878,10 @@ liftRTermAlt (TInpCtorField ic ix) = TInpCtorField (rightInCtor ic) ix
 liftRTermAlt (TApp1 f t) = TApp1 f (liftRTermAlt @rs @ci1 @ci2 t)
 liftRTermAlt (TArith op a b) =
   TArith op (liftRTermAlt @rs @ci1 @ci2 a) (liftRTermAlt @rs @ci1 @ci2 b)
+liftRTermAlt (TNaturalRead witness t) =
+  TNaturalRead witness (liftRTermAlt @rs @ci1 @ci2 t)
+liftRTermAlt (TNaturalBuild witness t) =
+  TNaturalBuild witness (liftRTermAlt @rs @ci1 @ci2 t)
 liftRTermAlt (TApp2 f a b) =
   TApp2 f (liftRTermAlt @rs @ci1 @ci2 a) (liftRTermAlt @rs @ci1 @ci2 b)
 liftRTermAlt (TFieldProj witness base) =
@@ -1146,6 +1164,10 @@ applyEnvTerm env original@(TFieldProj witness (PBReg ix)) =
   maybe original (projectThroughTerm witness) (lookupPending ix env)
 applyEnvTerm _ (TFieldProj witness (PBInp ic ix)) =
   TFieldProj witness (PBInp ic ix)
+applyEnvTerm env (TNaturalRead witness term) =
+  TNaturalRead witness (applyEnvTerm env term)
+applyEnvTerm env (TNaturalBuild witness term) =
+  TNaturalBuild witness (applyEnvTerm env term)
 
 applyEnvPred ::
   [PendingWrite rs ci] ->
@@ -1320,6 +1342,8 @@ termExpectedReads (TArith _ a b) = termExpectedReads a ++ termExpectedReads b
 termExpectedReads (TFieldProj _ (PBReg _)) = []
 termExpectedReads (TFieldProj _ (PBInp ic ix)) =
   [(icName ic, indexPosition ix)]
+termExpectedReads (TNaturalRead _ term) = termExpectedReads term
+termExpectedReads (TNaturalBuild _ term) = termExpectedReads term
 
 termExpectedConstructors :: Term rs ci ifs result -> [SomeInCtor ci]
 termExpectedConstructors (TLit _) = []
@@ -1333,6 +1357,8 @@ termExpectedConstructors (TArith _ left right) =
   termExpectedConstructors left ++ termExpectedConstructors right
 termExpectedConstructors (TFieldProj _ (PBReg _)) = []
 termExpectedConstructors (TFieldProj _ (PBInp inputCtor _)) = [SomeInCtor inputCtor]
+termExpectedConstructors (TNaturalRead _ term) = termExpectedConstructors term
+termExpectedConstructors (TNaturalBuild _ term) = termExpectedConstructors term
 
 data SomeInCtor ci where
   SomeInCtor :: InCtor ci fields -> SomeInCtor ci
@@ -1467,6 +1493,8 @@ upstreamProjectionWarnings edge1Ref edge2Ref midOutput = goPred
     goTerm (TApp1 _ term) = goTerm term
     goTerm (TApp2 _ a b) = goTerm a ++ goTerm b
     goTerm (TArith _ a b) = goTerm a ++ goTerm b
+    goTerm (TNaturalRead _ term) = goTerm term
+    goTerm (TNaturalBuild _ term) = goTerm term
     goTerm (TFieldProj _ (PBReg _)) = []
     goTerm
       (TFieldProj (witness :: FieldWitness projection) base@(PBInp ic ix))
@@ -1520,6 +1548,8 @@ pendingProjectionWarnings edge1Ref edge2Ref env = goPred
     goTerm (TApp1 _ term) = goTerm term
     goTerm (TApp2 _ a b) = goTerm a ++ goTerm b
     goTerm (TArith _ a b) = goTerm a ++ goTerm b
+    goTerm (TNaturalRead _ term) = goTerm term
+    goTerm (TNaturalBuild _ term) = goTerm term
     goTerm (TFieldProj _ (PBInp _ _)) = []
     goTerm
       (TFieldProj (witness :: FieldWitness projection) base@(PBReg ix)) =

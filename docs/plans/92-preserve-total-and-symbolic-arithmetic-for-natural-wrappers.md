@@ -62,7 +62,12 @@ Neither release nor changes to consumer repositories are part of this plan.
   failed 6 of 11 examples before the change (the two-slot predicate reported
   `VerifiedUnsatisfiable`) and passes 12 of 12 after it. `cabal test all` passed with 753,
   127, 104 and 13 examples.
-- [ ] 2. A consumer-owned wrapper supports a typed increment through execution, replay and an exact proof.
+- [x] 2. A consumer-owned wrapper supports a typed increment through execution, replay and an exact proof.
+  Completed 2026-12-18. `test/Keiki/NaturalWrapperSpec.hs` drives an abstract `Count`
+  from `test/Keiki/Fixtures/NaturalWrappers.hs` through default validation, counts
+  0, 1, 2, 0, prefix replay, tamper rejection and `VerifiedUnsatisfiable` negations of
+  both increment claims. The strict `-Werror=incomplete-patterns` build passes and
+  `cabal test all` passed with 760, 127, 104 and 13 examples.
 - [ ] 3. Level subtraction, explicit gap construction and every symbolic path agree, including negative controls.
 - [ ] 4. Complete histories, snapshot recovery and composed machines preserve the result, with public guidance and regression evidence.
 

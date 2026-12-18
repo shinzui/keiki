@@ -501,6 +501,10 @@ data TranslationIssue
   | DirectAndProjectedOwnerRead ProjectionBaseDescriptor
   | UnguardedProjectionInputRead ProjectionDescriptor
   | UnwitnessedInputConstructorIdentity String
+  | -- | A declared 'Natural' wrapper was observed through a term with no
+    -- structural scalar view, such as the wrapper's own 'Num' arithmetic or an
+    -- opaque function. The scalar is a fresh nonnegative value (IR-10).
+    UnsupportedNaturalObservation SomeTypeRep
   deriving stock (Eq, Show)
 
 -- | Structural identity of the input constructor that owns a field read.
@@ -790,6 +794,15 @@ translateTermSym env (TArith op a b) = case discoverSymNum @r of
               OpSub -> (-)
               OpMul -> (*)
         pure (apply sa sb)
+translateTermSym env (TNaturalRead witness inner) = do
+  scalar <- translateNaturalScalar (symEnvNaturalTranslator env) witness inner
+  maybe (symFree @Natural "natural") pure scalar
+translateTermSym env (TNaturalBuild _witness inner) =
+  case eqTypeRep (typeRep @r) (typeRep @Natural) of
+    Just HRefl -> translateTermSym env inner
+    -- Only 'Natural' itself is both in the solver registry and coercible to
+    -- 'Natural', so this branch is a conservative guard.
+    Nothing -> symFree @r "natural-build"
 translateTermSym env (TFieldProj (witness :: FieldWitness projection) base) =
   do
     let key = projectionVarKey witness base
@@ -825,6 +838,85 @@ translateTermSym env (TFieldProj (witness :: FieldWitness projection) base) =
                     )
                 )
     pure symbolic
+
+-- * Declared Natural wrappers (IR-10) ---------------------------------------
+
+-- | How one translator supplies the solver values a wrapper's scalar view
+-- needs. Predicate translation, replay translation, and strict derived-output
+-- replay each provide their own allocation, so the three agree on which wrapper
+-- terms are structural while keeping their own variable identities.
+data NaturalScalarTranslator rs ci = NaturalScalarTranslator
+  { -- | The scalar of a direct register read of a declared wrapper.
+    nstRegister ::
+      forall a.
+      (Typeable a) =>
+      Index rs a ->
+      SBV.Symbolic SBV.SInteger,
+    -- | The scalar of a direct input-field read of a declared wrapper.
+    nstInput ::
+      forall ifs a.
+      (Typeable a) =>
+      InCtor ci ifs ->
+      Index ifs a ->
+      SBV.Symbolic SBV.SInteger,
+    -- | Translate an inner 'Natural' expression. 'Nothing' means that the
+    --     translator could not represent it structurally.
+    nstNatural ::
+      forall ifs.
+      Term rs ci ifs Natural ->
+      SBV.Symbolic (Maybe SBV.SInteger),
+    -- | Note a wrapper observation without a structural scalar view.
+    nstUnsupported :: SomeTypeRep -> SBV.Symbolic ()
+  }
+
+-- | The shared scalar interpretation of a declared wrapper term. Literals,
+-- direct register and input reads, and explicit 'TNaturalBuild' constructions
+-- are structural. Everything else, including generic 'TArith' through the
+-- wrapper's own 'Num' instance, returns 'Nothing' so the caller widens it to a
+-- fresh nonnegative value: the wrapper's custom arithmetic is never
+-- reinterpreted as 'Natural' arithmetic.
+translateNaturalScalar ::
+  forall rs ci ifs a.
+  NaturalScalarTranslator rs ci ->
+  NaturalWitness a ->
+  Term rs ci ifs a ->
+  SBV.Symbolic (Maybe SBV.SInteger)
+translateNaturalScalar translator witness term =
+  withNaturalWitnessTypeable witness $
+    case eqTypeRep (typeRep @a) (typeRep @Natural) of
+      Just HRefl -> nstNatural translator term
+      Nothing -> case term of
+        TLit value -> pure (Just (scalarLiteral value))
+        TOpaqueLit value -> pure (Just (scalarLiteral value))
+        TReg index -> Just <$> nstRegister translator index
+        TInpCtorField inputCtor index -> Just <$> nstInput translator inputCtor index
+        TNaturalBuild _ inner -> nstNatural translator inner
+        TNaturalRead {} -> nstNatural translator term
+        TApp1 {} -> unsupported
+        TApp2 {} -> unsupported
+        TArith {} -> unsupported
+        TFieldProj {} -> unsupported
+  where
+    scalarLiteral value =
+      SBV.literal (toInteger (naturalWitnessToNatural witness value))
+    unsupported = do
+      nstUnsupported translator (naturalWitnessTypeRep witness)
+      pure Nothing
+
+symEnvNaturalTranslator :: forall rs ci. SymEnv -> NaturalScalarTranslator rs ci
+symEnvNaturalTranslator env =
+  NaturalScalarTranslator
+    { nstRegister = \(index :: Index rs a) ->
+        memoFreeDirect @Natural
+          env
+          (registerVarKey @a index)
+          (VarOrigin Nothing (indexName index)),
+      nstInput = \(inputCtor :: InCtor ci ifs) (index :: Index ifs a) -> do
+        key <- inputVarKey @a env inputCtor index
+        memoFreeDirect @Natural env key (VarOrigin (Just (icName inputCtor)) (indexName index)),
+      nstNatural = \term -> Just <$> translateTermSym @rs @ci @_ @Natural env term,
+      nstUnsupported = \_ -> pure ()
+    }
 
 -- | Why a declared projection domain could not be compiled exactly for its
 -- active symbolic carrier. The translator must omit the entire constraint on
@@ -1256,6 +1348,14 @@ termReportEvents root _context (TArith _ a b) =
     arithmeticSupport = case discoverSymNum @a of
       Nothing -> [TranslationIssueEvent (UnsupportedArithmetic (SomeTypeRep (typeRep @a)))]
       Just SymNumDict -> []
+termReportEvents root context (TNaturalRead witness inner) =
+  naturalScalarReportEvents root context witness inner
+termReportEvents root context (TNaturalBuild witness inner) =
+  case eqTypeRep (typeRep @r) (typeRep @Natural) of
+    Just HRefl -> termReportEvents root context inner
+    Nothing ->
+      TranslationIssueEvent (UnsupportedNaturalObservation (naturalWitnessTypeRep witness))
+        : termReportEvents root context inner
 termReportEvents
   root
   context
@@ -1287,6 +1387,36 @@ termReportEvents
           | predicateStructurallyImpliesInCtor inputCtor root -> []
           | otherwise ->
               [TranslationIssueEvent (UnguardedProjectionInputRead descriptor)]
+
+-- | Report events for the scalar view of a declared wrapper term. They mirror
+-- 'translateNaturalScalar': structural terms report as ordinary reads, and any
+-- other wrapper term adds 'UnsupportedNaturalObservation'.
+naturalScalarReportEvents ::
+  forall rs ci ifs a.
+  HsPred rs ci ->
+  ProjectionUseContext ->
+  NaturalWitness a ->
+  Term rs ci ifs a ->
+  [TranslationReportEvent]
+naturalScalarReportEvents root context witness term =
+  withNaturalWitnessTypeable witness $
+    case eqTypeRep (typeRep @a) (typeRep @Natural) of
+      Just HRefl -> termReportEvents root context term
+      Nothing -> case term of
+        TLit {} -> []
+        TOpaqueLit {} -> []
+        TReg {} -> termReportEvents root context term
+        TInpCtorField {} -> termReportEvents root context term
+        TNaturalBuild _ inner -> termReportEvents root context inner
+        TNaturalRead {} -> termReportEvents root context term
+        TApp1 {} -> unsupported
+        TApp2 {} -> unsupported
+        TArith {} -> unsupported
+        TFieldProj {} -> unsupported
+  where
+    unsupported =
+      TranslationIssueEvent (UnsupportedNaturalObservation (naturalWitnessTypeRep witness))
+        : withNaturalWitnessTypeable witness (termReportEvents root context term)
 
 projectionDomainSupport ::
   forall r.
@@ -1582,6 +1712,9 @@ data InversionTranslationIssue
   | InversionUnsupportedObservedFieldCarrier Int SomeTypeRep
   | InversionOpaqueDerivedOutput InversionCandidate Int
   | InversionUnsupportedDerivedArithmetic InversionCandidate Int SomeTypeRep
+  | -- | A derived output observed a declared 'Natural' wrapper through a term
+    -- with no structural scalar view (IR-10).
+    InversionUnsupportedDerivedNatural InversionCandidate Int SomeTypeRep
   | InversionUnsupportedDerivedProjection
       InversionCandidate
       Int
@@ -1883,17 +2016,25 @@ replayInputFree environment inputCtor index =
   memoReplayFree @value
     shared
     (rceCandidateCache environment)
-    ( ReplayInputVar
-        ( maybe
-            (ReplayInputNamed (icName inputCtor))
-            ReplayInputPath
-            (inCtorSchemaPath inputCtor.icSchema)
-        )
-        (indexPosition index)
-        (SomeTypeRep (typeRep @value))
-    )
+    (replayInputVarKey @value inputCtor index)
   where
     shared = rceShared environment
+
+replayInputVarKey ::
+  forall value ci inputFields.
+  (Typeable value) =>
+  InCtor ci inputFields ->
+  Index inputFields value ->
+  ReplayVarKey
+replayInputVarKey inputCtor index =
+  ReplayInputVar
+    ( maybe
+        (ReplayInputNamed (icName inputCtor))
+        ReplayInputPath
+        (inCtorSchemaPath inputCtor.icSchema)
+    )
+    (indexPosition index)
+    (SomeTypeRep (typeRep @value))
 
 replayProjectionFree ::
   forall projection rs ci inputFields.
@@ -1945,6 +2086,17 @@ translateReplayTerm environment (TArith operation left right) =
           OpAdd -> symbolicLeft + symbolicRight
           OpSub -> symbolicLeft - symbolicRight
           OpMul -> symbolicLeft * symbolicRight
+translateReplayTerm environment (TNaturalRead witness inner) = do
+  scalar <-
+    translateNaturalScalar
+      (replayNaturalTranslator environment (fmap Just . translateReplayTerm environment) (\_ -> pure ()))
+      witness
+      inner
+  maybe (freshReplayFree @Natural (rceShared environment)) pure scalar
+translateReplayTerm environment (TNaturalBuild _witness inner) =
+  case eqTypeRep (typeRep @value) (typeRep @Natural) of
+    Just HRefl -> translateReplayTerm environment inner
+    Nothing -> freshReplayFree @value (rceShared environment)
 translateReplayTerm environment (TFieldProj witness base) = do
   symbolic <- replayProjectionFree environment witness base
   case fieldWitnessDomain witness of
@@ -1953,6 +2105,33 @@ translateReplayTerm environment (TFieldProj witness base) = do
       Left _unsupported -> pure ()
       Right domainConstraint -> SBV.constrain domainConstraint
   pure symbolic
+
+-- | Replay allocation for the shared wrapper scalar view. Register reads use
+-- the shared register environment and input reads use the candidate's own
+-- command, keyed by the wrapper's concrete type, exactly as direct reads are.
+replayNaturalTranslator ::
+  forall rs ci.
+  ReplayCandidateEnvironment ->
+  (forall ifs. Term rs ci ifs Natural -> SBV.Symbolic (Maybe SBV.SInteger)) ->
+  (SomeTypeRep -> SBV.Symbolic ()) ->
+  NaturalScalarTranslator rs ci
+replayNaturalTranslator environment natural unsupported =
+  NaturalScalarTranslator
+    { nstRegister = \(index :: Index rs a) ->
+        memoReplayFree @Natural
+          shared
+          (rseRegisterCache shared)
+          (ReplayRegisterVar (indexPosition index) (SomeTypeRep (typeRep @a))),
+      nstInput = \(inputCtor :: InCtor ci ifs) (index :: Index ifs a) ->
+        memoReplayFree @Natural
+          shared
+          (rceCandidateCache environment)
+          (replayInputVarKey @a inputCtor index),
+      nstNatural = natural,
+      nstUnsupported = unsupported
+    }
+  where
+    shared = rceShared environment
 
 translateReplayPredicate ::
   forall rs ci.
@@ -2062,6 +2241,31 @@ strictReplayDerivedTerm environment position (TArith operation left right) =
           (_, OpAdd) -> symbolicLeft + symbolicRight
           (_, OpSub) -> symbolicLeft - symbolicRight
           (_, OpMul) -> symbolicLeft * symbolicRight
+strictReplayDerivedTerm environment position (TNaturalRead witness inner) =
+  translateNaturalScalar
+    ( replayNaturalTranslator
+        environment
+        (strictReplayDerivedTerm environment position)
+        ( \wrapper ->
+            recordInversionIssue
+              environment
+              (InversionUnsupportedDerivedNatural (rceCandidate environment) position wrapper)
+        )
+    )
+    witness
+    inner
+strictReplayDerivedTerm environment position (TNaturalBuild witness inner) =
+  case eqTypeRep (typeRep @value) (typeRep @Natural) of
+    Just HRefl -> strictReplayDerivedTerm environment position inner
+    Nothing -> do
+      recordInversionIssue
+        environment
+        ( InversionUnsupportedDerivedNatural
+            (rceCandidate environment)
+            position
+            (naturalWitnessTypeRep witness)
+        )
+      pure Nothing
 strictReplayDerivedTerm environment position (TFieldProj witness base) = do
   symbolic <- replayProjectionFree environment witness base
   let descriptor = projectionDescriptor witness base
@@ -2103,6 +2307,8 @@ constrainReplayOutputField environment headInputCtor position recovered observed
       | otherwise -> pure ()
     TArith {} -> constrainDerived
     TFieldProj {} -> constrainDerived
+    TNaturalRead {} -> constrainDerived
+    TNaturalBuild {} -> constrainDerived
     TApp1 {} ->
       recordInversionIssue
         environment
@@ -2128,7 +2334,18 @@ recoveredInputPosition ::
   Set Int
 recoveredInputPosition headInputCtor recovered (TInpCtorField inputCtor index)
   | inputCtorsDefinitelySame inputCtor headInputCtor = Set.insert (indexPosition index) recovered
-recoveredInputPosition _ recovered _ = recovered
+  | otherwise = recovered
+-- Only a direct input read recovers a command field. Literals, register reads
+-- and every derived term, Natural conversions included, recover nothing.
+recoveredInputPosition _ recovered TLit {} = recovered
+recoveredInputPosition _ recovered TOpaqueLit {} = recovered
+recoveredInputPosition _ recovered TReg {} = recovered
+recoveredInputPosition _ recovered TApp1 {} = recovered
+recoveredInputPosition _ recovered TApp2 {} = recovered
+recoveredInputPosition _ recovered TArith {} = recovered
+recoveredInputPosition _ recovered TFieldProj {} = recovered
+recoveredInputPosition _ recovered TNaturalRead {} = recovered
+recoveredInputPosition _ recovered TNaturalBuild {} = recovered
 
 constrainAlignedOutputFields ::
   forall rs ci leftInputFields leftOutputFields rightInputFields rightOutputFields.
@@ -2218,7 +2435,16 @@ candidateRecoveryPossible inputCtor fields =
               ( inputCtorsDefinitelySame termInputCtor inputCtor && restAgrees,
                 Set.insert (indexPosition index) restRecovered
               )
-            _ -> (restAgrees, restRecovered)
+            -- A derived field, conversions included, recovers nothing.
+            TLit {} -> (restAgrees, restRecovered)
+            TOpaqueLit {} -> (restAgrees, restRecovered)
+            TReg {} -> (restAgrees, restRecovered)
+            TApp1 {} -> (restAgrees, restRecovered)
+            TApp2 {} -> (restAgrees, restRecovered)
+            TArith {} -> (restAgrees, restRecovered)
+            TFieldProj {} -> (restAgrees, restRecovered)
+            TNaturalRead {} -> (restAgrees, restRecovered)
+            TNaturalBuild {} -> (restAgrees, restRecovered)
 
 guardInversionIssues ::
   InversionCandidate ->

@@ -24,6 +24,7 @@ import Keiki.FieldProjSpec qualified
 import Keiki.FullSymbolicReplayInversionSpec qualified
 import Keiki.Generics.THSpec qualified
 import Keiki.InputSchemaSpec qualified
+import Keiki.NaturalWrapperSpec qualified
 import Keiki.NoThunksSpec qualified
 import Keiki.OperatorsQualifiedSpec qualified
 import Keiki.OperatorsSpec qualified
@@ -77,6 +78,7 @@ specs = do
   describe "Keiki.Core" Keiki.CoreSpec.spec
   describe "Keiki.FieldProj" Keiki.FieldProjSpec.spec
   describe "Keiki.FullSymbolicReplayInversion" Keiki.FullSymbolicReplayInversionSpec.spec
+  describe "Keiki.NaturalWrapper (IR-10)" Keiki.NaturalWrapperSpec.spec
   describe "Keiki.Core.stepEither (EP-55)" Keiki.StepEitherSpec.spec
   describe "Keiki.Core.applyEvents (EP-20 M2)" Keiki.CoreApplyEventsSpec.spec
   describe "Keiki.Core.InFlight / streaming (EP-19 M3)" Keiki.CoreInFlightSpec.spec

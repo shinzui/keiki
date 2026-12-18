@@ -71,6 +71,21 @@ module Keiki.Core
     checkFieldProjectionKey,
     ProjBase (..),
 
+    -- * Declared Natural wrappers (IR-10)
+    NaturalWitness,
+    naturalWitness,
+    naturalWitnessToNatural,
+    naturalWitnessFromNatural,
+    naturalWitnessTypeRep,
+    withNaturalWitnessTypeable,
+    NaturalWitnessLawFailure (..),
+    checkNaturalWitnessValue,
+    checkNaturalWitnessNatural,
+    readNatural,
+    buildNatural,
+    addNatural,
+    subNatural,
+
     -- * Input-side structural constructor (v2)
     InCtor (InCtor, icName, icSchema, icMatch, icBuild),
     unavailableInCtor,
@@ -243,6 +258,7 @@ module Keiki.Core
   )
 where
 
+import Data.Coerce (Coercible, coerce)
 import Data.Int (Int32, Int64)
 import Data.Kind (Type)
 import Data.List (nub, partition, (\\))
@@ -574,6 +590,99 @@ checkFieldProjectionKey
           | fieldWitnessGet witness owner == key -> Right owner
           | otherwise -> Left ProjectionInverseRoundTripMismatch
 
+-- * Declared Natural wrappers (IR-10) ---------------------------------------
+
+-- | Owner-issued evidence that @a@ is a lossless wrapper over 'Natural'.
+--
+-- Obtain one only through 'naturalWitness'. Its @Coercible a Natural@
+-- constraint is solved only where the wrapper's data constructor is in scope,
+-- so a module that exports the wrapper abstractly reserves the declaration for
+-- itself. The nominal role forbids 'coerce' from reusing one wrapper's
+-- evidence for another type with the same storage.
+--
+-- Declaring a wrapper is a promise by its owner that every 'Natural' is a
+-- valid value, that both conversions round-trip, and that any equality or
+-- ordering used as numeric evidence agrees with the scalar. Representation
+-- alone cannot prove these laws: a bounded or smart-constructed type must not
+-- be declared. 'checkNaturalWitnessValue' and 'checkNaturalWitnessNatural'
+-- make the laws executable in the owner's conformance tests.
+--
+-- A declaration never changes generic 'TArith' over the wrapper, whose
+-- concrete meaning stays the wrapper's own 'Num' instance. Exact arithmetic
+-- uses the explicit conversions 'TNaturalRead' and 'TNaturalBuild', normally
+-- through 'readNatural', 'buildNatural', 'addNatural', and 'subNatural'.
+type role NaturalWitness nominal
+
+data NaturalWitness a where
+  MkNaturalWitness ::
+    (Typeable a) =>
+    (a -> Natural) ->
+    (Natural -> a) ->
+    NaturalWitness a
+
+-- | Declare a transparent 'Natural' newtype. Call it where the wrapper's
+-- constructor is in scope, normally in the defining module, and export the
+-- resulting value rather than the constructor.
+naturalWitness :: forall a. (Coercible a Natural, Typeable a) => NaturalWitness a
+naturalWitness = MkNaturalWitness coerce coerce
+
+-- | The wrapper-to-scalar conversion carried by the witness.
+naturalWitnessToNatural :: NaturalWitness a -> a -> Natural
+naturalWitnessToNatural (MkNaturalWitness toNatural _) = toNatural
+
+-- | The scalar-to-wrapper conversion carried by the witness.
+naturalWitnessFromNatural :: NaturalWitness a -> Natural -> a
+naturalWitnessFromNatural (MkNaturalWitness _ fromNatural) = fromNatural
+
+-- | The wrapper's runtime type, used for solver keys and rendering.
+naturalWitnessTypeRep :: NaturalWitness a -> SomeTypeRep
+naturalWitnessTypeRep (MkNaturalWitness @a _ _) = SomeTypeRep (typeRep @a)
+
+-- | Bring the wrapper's 'Typeable' evidence into scope. This reveals only the
+-- runtime type, never a way to construct a witness.
+withNaturalWitnessTypeable :: NaturalWitness a -> ((Typeable a) => result) -> result
+withNaturalWitnessTypeable (MkNaturalWitness _ _) k = k
+
+-- | A failed executable law of a 'NaturalWitness' declaration. No
+-- constructor stores the value, so the result is safe to log.
+data NaturalWitnessLawFailure
+  = -- | Converting a value to 'Natural' and back changed it.
+    NaturalWitnessValueRoundTripMismatch
+  | -- | Converting a 'Natural' to the wrapper and back changed it.
+    NaturalWitnessNaturalRoundTripMismatch
+  | -- | The owner's validity predicate rejected the wrapper built from a
+    -- 'Natural', so the type is not a lossless wrapper over every 'Natural'.
+    NaturalWitnessRejectedNatural
+  deriving stock (Eq, Show)
+
+-- | Check that one owner value survives a round trip through 'Natural'.
+checkNaturalWitnessValue ::
+  (Eq a) =>
+  NaturalWitness a ->
+  a ->
+  Either NaturalWitnessLawFailure ()
+checkNaturalWitnessValue witness value
+  | naturalWitnessFromNatural witness (naturalWitnessToNatural witness value) == value =
+      Right ()
+  | otherwise = Left NaturalWitnessValueRoundTripMismatch
+
+-- | Check one 'Natural' against the owner's validity predicate, such as the
+-- check performed by a smart constructor, and its round trip. Return the
+-- wrapper value on success. A bounded type fails this check for some input,
+-- which is why it cannot satisfy the declaration contract.
+checkNaturalWitnessNatural ::
+  NaturalWitness a ->
+  (a -> Bool) ->
+  Natural ->
+  Either NaturalWitnessLawFailure a
+checkNaturalWitnessNatural witness valid natural
+  | not (valid value) = Left NaturalWitnessRejectedNatural
+  | naturalWitnessToNatural witness value /= natural =
+      Left NaturalWitnessNaturalRoundTripMismatch
+  | otherwise = Right value
+  where
+    value = naturalWitnessFromNatural witness natural
+
 -- | Where a structural field projection may read its owner value. Restricting
 -- the base to a register slot or one input-constructor field gives the
 -- symbolic layer a stable, typed path identity. Arbitrary computed bases are
@@ -656,6 +765,26 @@ data Term (rs :: [Slot]) (ci :: Type) (ifs :: [Slot]) (r :: Type) where
     FieldWitness projection ->
     ProjBase rs ci ifs (FieldOwner projection) ->
     Term rs ci ifs (FieldResult projection)
+  -- | Read the 'Natural' scalar of a declared wrapper (IR-10). Concrete
+  --     evaluation applies the witness conversion; the solver translates the
+  --     wrapped term as a nonnegative integer when it is a literal, a direct
+  --     register or input read, or a 'TNaturalBuild'. Any other wrapper term,
+  --     such as arithmetic through the wrapper's own 'Num' instance or an
+  --     opaque function, stays a fresh nonnegative value and the translation
+  --     is reported as conservative. Build with 'readNatural'.
+  TNaturalRead ::
+    NaturalWitness a ->
+    Term rs ci ifs a ->
+    Term rs ci ifs Natural
+  -- | Construct a declared wrapper from a 'Natural' expression (IR-10). This
+  --     is the explicit, owner-authorized representation change: a 'Gap' is
+  --     built from 'Natural' arithmetic over two 'Level' values, never
+  --     inferred from shared storage. As an output field it is a derived
+  --     value, recomputed and verified on replay. Build with 'buildNatural'.
+  TNaturalBuild ::
+    NaturalWitness a ->
+    Term rs ci ifs Natural ->
+    Term rs ci ifs a
 
 -- | Per-constructor input projection. An 'InCtor' value names one
 -- constructor of the input symbol type @ci@ and pins the round-trip
@@ -1262,6 +1391,43 @@ lit = TLit
 opaqueLit :: r -> Term rs ci ifs r
 opaqueLit = TOpaqueLit
 
+-- | Observe a declared wrapper as its 'Natural' scalar. This is the term to
+-- compare in a guard or proof: equality and ordering over the wrapper type
+-- itself remain outside exact solver discovery.
+readNatural :: NaturalWitness a -> Term rs ci ifs a -> Term rs ci ifs Natural
+readNatural = TNaturalRead
+
+-- | Explicitly construct a declared wrapper from a 'Natural' expression.
+buildNatural :: NaturalWitness a -> Term rs ci ifs Natural -> Term rs ci ifs a
+buildNatural = TNaturalBuild
+
+-- | Exact addition of two values of one declared wrapper, yielding the same
+-- wrapper: @addNatural w a b@ is @buildNatural w (readNatural w a + readNatural w b)@
+-- over 'Natural'. It never consults the wrapper's own 'Num' instance.
+addNatural ::
+  NaturalWitness a ->
+  Term rs ci ifs a ->
+  Term rs ci ifs a ->
+  Term rs ci ifs a
+addNatural witness left right =
+  TNaturalBuild
+    witness
+    (TArith OpAdd (TNaturalRead witness left) (TNaturalRead witness right))
+
+-- | Subtraction floored at zero of two values of one declared wrapper,
+-- yielding the same wrapper. A distinct result type, such as a gap between
+-- two levels, is written explicitly as
+-- @buildNatural gapWitness (tsub (readNatural levelWitness a) (readNatural levelWitness b))@.
+subNatural ::
+  NaturalWitness a ->
+  Term rs ci ifs a ->
+  Term rs ci ifs a ->
+  Term rs ci ifs a
+subNatural witness left right =
+  TNaturalBuild
+    witness
+    (TArith OpSub (TNaturalRead witness left) (TNaturalRead witness right))
+
 -- | Structural arithmetic smart constructors. @tadd@\/@tsub@\/@tmul@
 -- build a 'TArith' over @+@\/@-@\/@*@. The operand type must be numeric
 -- ('Num') and 'Typeable'; the SBV translator reads them structurally
@@ -1372,6 +1538,10 @@ evalTerm (TApp1 f t) regs ci = f (evalTerm t regs ci)
 evalTerm (TApp2 f a b) regs ci = f (evalTerm a regs ci) (evalTerm b regs ci)
 evalTerm (TArith op a b) regs ci =
   applyNumOp op (evalTerm a regs ci) (evalTerm b regs ci)
+evalTerm (TNaturalRead witness term) regs ci =
+  naturalWitnessToNatural witness (evalTerm term regs ci)
+evalTerm (TNaturalBuild witness term) regs ci =
+  naturalWitnessFromNatural witness (evalTerm term regs ci)
 evalTerm (TFieldProj witness base) regs ci =
   fieldWitnessGet witness $ case base of
     PBReg ix -> regs ! ix
@@ -2315,7 +2485,13 @@ recomputeDerivedFields (OFCons t rest) (v, vs) regs ci =
     recomputeOne term@(TApp2 _ _ _) _observed = evalTerm term regs ci
     recomputeOne term@(TArith _ _ _) _observed = evalTerm term regs ci
     recomputeOne term@TFieldProj {} _observed = evalTerm term regs ci
-    recomputeOne _ observed = observed
+    -- Conversions are derived: recovery skips them and replay verifies them.
+    recomputeOne term@TNaturalRead {} _observed = evalTerm term regs ci
+    recomputeOne term@TNaturalBuild {} _observed = evalTerm term regs ci
+    recomputeOne TLit {} observed = observed
+    recomputeOne TOpaqueLit {} observed = observed
+    recomputeOne TReg {} observed = observed
+    recomputeOne TInpCtorField {} observed = observed
 
 -- | Walk an 'OutFields' HList in lockstep with an observed-fields
 -- tuple, gathering '(Index, value)' pairs for the named 'InCtor' from
@@ -2367,6 +2543,8 @@ gatherInpEntries (OFCons t rest) (v, fs) ic = do
     stepOne (TApp2 _ _ _) _val _ = Just []
     stepOne (TArith _ _ _) _val _ = Just []
     stepOne TFieldProj {} _val _ = Just []
+    stepOne TNaturalRead {} _val _ = Just []
+    stepOne TNaturalBuild {} _val _ = Just []
 
 -- | A diagnostic produced by 'checkHiddenInputs'.
 data HiddenInputWarning = HiddenInputWarning
@@ -2500,7 +2678,16 @@ hiddenInputReasons e = case output e of
           | icName ic2 == icName ic =
               [allSlots !! indexPos ix]
           | otherwise = []
-        goTerm _ = [] -- do not descend into derived terms
+        -- Do not descend into derived terms, conversions included.
+        goTerm TLit {} = []
+        goTerm TOpaqueLit {} = []
+        goTerm TReg {} = []
+        goTerm TApp1 {} = []
+        goTerm TApp2 {} = []
+        goTerm TArith {} = []
+        goTerm TFieldProj {} = []
+        goTerm TNaturalRead {} = []
+        goTerm TNaturalBuild {} = []
         indexPos :: forall rs' r. Index rs' r -> Int
         indexPos ZIdx = 0
         indexPos (SIdx i) = 1 + indexPos i
@@ -2559,6 +2746,8 @@ termReadsInput (TApp2 _ a b) = termReadsInput a || termReadsInput b
 termReadsInput (TArith _ a b) = termReadsInput a || termReadsInput b
 termReadsInput (TFieldProj _ (PBReg _)) = False
 termReadsInput (TFieldProj _ (PBInp _ _)) = True
+termReadsInput (TNaturalRead _ t) = termReadsInput t
+termReadsInput (TNaturalBuild _ t) = termReadsInput t
 
 -- | Do the 'OutFields' contain a 'TInpCtorField' read anywhere?
 outFieldsHaveInpCtorField :: OutFields rs ci ifs fs -> Bool
@@ -2576,6 +2765,8 @@ outFieldsHaveInpCtorField (OFCons t rest) =
     termHasInpCtorField (TArith _ a b) = termHasInpCtorField a || termHasInpCtorField b
     termHasInpCtorField (TFieldProj _ (PBReg _)) = False
     termHasInpCtorField (TFieldProj _ (PBInp _ _)) = True
+    termHasInpCtorField (TNaturalRead _ t') = termHasInpCtorField t'
+    termHasInpCtorField (TNaturalBuild _ t') = termHasInpCtorField t'
 
 -- | The result of 'detectMissingInCtorFields': the offending 'InCtor'
 -- name plus the names of slots its 'OutFields' walk does not visit.
@@ -2614,10 +2805,18 @@ detectMissingInCtorFields ic@InCtor {} fields =
       | icName ic2 == icName ic =
           [allSlots !! indexPos ix]
       | otherwise = []
-    goTerm _ = [] -- EP-47: top-level reads only; derived
-    -- (TApp/TArith) terms are not descended
-    -- into, so a slot read only inside one is
-    -- reported missing (a hidden input).
+    -- EP-47: top-level reads only. Derived terms (TApp, TArith, projections
+    -- and Natural conversions) are not descended into, so a slot read only
+    -- inside one is reported missing (a hidden input).
+    goTerm TLit {} = []
+    goTerm TOpaqueLit {} = []
+    goTerm TReg {} = []
+    goTerm TApp1 {} = []
+    goTerm TApp2 {} = []
+    goTerm TArith {} = []
+    goTerm TFieldProj {} = []
+    goTerm TNaturalRead {} = []
+    goTerm TNaturalBuild {} = []
     indexPos :: forall rs' r. Index rs' r -> Int
     indexPos ZIdx = 0
     indexPos (SIdx i) = 1 + indexPos i
@@ -2973,6 +3172,28 @@ termHasOpaqueFallback (TArith _ a b) =
         symbolicTypeSupportsNumeric
         (discoverSymbolicType @r)
 termHasOpaqueFallback TFieldProj {} = False
+termHasOpaqueFallback (TNaturalRead (MkNaturalWitness _ _) term) =
+  naturalScalarHasOpaqueFallback term
+termHasOpaqueFallback (TNaturalBuild _ term) = termHasOpaqueFallback term
+
+-- | Whether the solver's scalar view of a declared wrapper term falls back to
+-- a fresh value. Literals, direct reads, and explicit constructions are
+-- structural; arithmetic through the wrapper's own 'Num' instance, opaque
+-- functions, and projections onto the wrapper are not.
+naturalScalarHasOpaqueFallback :: forall rs ci ifs a. (Typeable a) => Term rs ci ifs a -> Bool
+naturalScalarHasOpaqueFallback term
+  | Just HRefl <- eqTypeRep (typeRep @a) (typeRep @Natural) = termHasOpaqueFallback term
+  | otherwise = case term of
+      TLit {} -> False
+      TOpaqueLit {} -> False
+      TReg {} -> False
+      TInpCtorField {} -> False
+      TNaturalBuild _ inner -> termHasOpaqueFallback inner
+      TApp1 {} -> True
+      TApp2 {} -> True
+      TArith {} -> True
+      TFieldProj {} -> True
+      TNaturalRead {} -> termHasOpaqueFallback term
 
 -- | Does the guard predicate branch on an opaque term anywhere? The symbolic
 -- analyses cannot see through such a guard (it becomes a free SBV variable),
@@ -3030,6 +3251,8 @@ termProjectionInfos (TApp2 _ a b) =
   termProjectionInfos a ++ termProjectionInfos b
 termProjectionInfos (TArith _ a b) =
   termProjectionInfos a ++ termProjectionInfos b
+termProjectionInfos (TNaturalRead _ term) = termProjectionInfos term
+termProjectionInfos (TNaturalBuild _ term) = termProjectionInfos term
 termProjectionInfos
   (TFieldProj (witness :: FieldWitness projection) base) =
     [ ProjectionInfo
@@ -3162,6 +3385,8 @@ termInCtorNames (TApp2 _ a b) = termInCtorNames a ++ termInCtorNames b
 termInCtorNames (TArith _ a b) = termInCtorNames a ++ termInCtorNames b
 termInCtorNames (TFieldProj _ (PBReg _)) = []
 termInCtorNames (TFieldProj _ (PBInp ic _)) = [icName ic]
+termInCtorNames (TNaturalRead _ t) = termInCtorNames t
+termInCtorNames (TNaturalBuild _ t) = termInCtorNames t
 
 predInCtorReadNames :: HsPred rs ci -> [String]
 predInCtorReadNames PTop = []
@@ -3681,7 +3906,17 @@ registerVariable (TReg index) =
         registerVariableType = SomeTypeRep (typeRep @r),
         registerVariableLabel = pureIndexName index
       }
-registerVariable _ = Nothing
+registerVariable TLit {} = Nothing
+registerVariable TOpaqueLit {} = Nothing
+registerVariable TInpCtorField {} = Nothing
+registerVariable TApp1 {} = Nothing
+registerVariable TApp2 {} = Nothing
+registerVariable TArith {} = Nothing
+registerVariable TFieldProj {} = Nothing
+-- A converted read is not a plain register comparison; the pure extractor
+-- stays conservative and reports an obstacle instead.
+registerVariable TNaturalRead {} = Nothing
+registerVariable TNaturalBuild {} = Nothing
 
 -- | Retain a comparison only when Keiki owns exact carrier evidence: an
 -- integral interval model or a closed producer-owned finite domain.
@@ -3741,7 +3976,11 @@ termRegisterObstacle (TApp1 _ _) = Just "opaque unary application (TApp1)"
 termRegisterObstacle (TApp2 _ _ _) = Just "opaque binary application (TApp2)"
 termRegisterObstacle (TArith _ _ _) = Just "structural arithmetic (TArith)"
 termRegisterObstacle TFieldProj {} = Just "field projection (TFieldProj)"
-termRegisterObstacle _ = Nothing
+termRegisterObstacle TNaturalRead {} = Just "Natural wrapper read (TNaturalRead)"
+termRegisterObstacle TNaturalBuild {} = Just "Natural wrapper construction (TNaturalBuild)"
+termRegisterObstacle TLit {} = Nothing
+termRegisterObstacle TOpaqueLit {} = Nothing
+termRegisterObstacle TReg {} = Nothing
 
 sameRegisterVariable :: RegisterVariable -> RegisterVariable -> Bool
 sameRegisterVariable left right =
@@ -3967,7 +4206,15 @@ pureEquality left right
 termLiteralValue :: Term rs ci ifs r -> Maybe r
 termLiteralValue (TLit value) = Just value
 termLiteralValue (TOpaqueLit value) = Just value
-termLiteralValue _ = Nothing
+termLiteralValue TReg {} = Nothing
+termLiteralValue TInpCtorField {} = Nothing
+termLiteralValue TApp1 {} = Nothing
+termLiteralValue TApp2 {} = Nothing
+termLiteralValue TArith {} = Nothing
+termLiteralValue TFieldProj {} = Nothing
+-- Conservative: a converted literal is not folded by the pure analyses.
+termLiteralValue TNaturalRead {} = Nothing
+termLiteralValue TNaturalBuild {} = Nothing
 
 pureOrdering ::
   forall rs ci ifs1 ifs2 r.
@@ -4025,7 +4272,14 @@ pureVariable (TInpCtorField ic index) =
         ("inp/" <> icName ic <> "/" <> pureIndexName index)
         (Just (icName ic))
     )
-pureVariable _ = Nothing
+pureVariable TLit {} = Nothing
+pureVariable TOpaqueLit {} = Nothing
+pureVariable TApp1 {} = Nothing
+pureVariable TApp2 {} = Nothing
+pureVariable TArith {} = Nothing
+pureVariable TFieldProj {} = Nothing
+pureVariable TNaturalRead {} = Nothing
+pureVariable TNaturalBuild {} = Nothing
 
 pureIndexName :: forall rs r. Index rs r -> String
 pureIndexName (ZIdx @name) = symbolVal (Proxy @name)

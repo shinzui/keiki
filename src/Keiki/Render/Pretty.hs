@@ -31,6 +31,7 @@ import Keiki.Core
     Term (..),
     Update (..),
     fieldProjectionPath,
+    naturalWitnessTypeRep,
   )
 import Keiki.Internal.Slots (indexNName)
 
@@ -44,7 +45,8 @@ indexName (SIdx i) = indexName i
 
 -- | Render a 'Term' as domain-readable 'Text'. Register reads render by
 -- slot name, input-field reads as @ctor.field@, arithmetic structurally
--- with @+ - *@. Opaque applied functions render @<fn>(...)@. Ordinary
+-- with @+ - *@. A declared 'Natural' wrapper reads transparently, and its
+-- explicit construction renders as @Wrapper(expr)@. Opaque applied functions render @<fn>(...)@. Ordinary
 -- literals use their value's 'Show' instance; explicit opaque literals render
 -- as @<lit>@.
 prettyTerm :: Term rs ci ifs r -> Text
@@ -70,6 +72,15 @@ prettyTerm (TArith op a b) =
     numOpSym OpMul = T.pack "*"
 prettyTerm (TFieldProj witness base) =
   T.pack (fieldProjectionPath witness base)
+-- A declared wrapper's scalar reads as the wrapped value itself; an explicit
+-- construction names the wrapper type, so a distinct result such as a gap
+-- stays visible. Nested literals keep their own redaction.
+prettyTerm (TNaturalRead _ term) = prettyTerm term
+prettyTerm (TNaturalBuild witness term) =
+  T.pack (show (naturalWitnessTypeRep witness))
+    <> T.pack "("
+    <> prettyTerm term
+    <> T.pack ")"
 
 -- | Render an 'HsPred' guard as domain-readable 'Text'. Boolean
 -- structure renders with @&& || !@ and parentheses; @PInCtor@ renders

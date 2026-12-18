@@ -141,6 +141,7 @@ test-suite keiki-test
     Keiki.Fixtures.ComposeStateful
     Keiki.Fixtures.CounterPipeline
     Keiki.Fixtures.EmailDelivery
+    Keiki.Fixtures.NaturalWrappers
     Keiki.Fixtures.RegisterEmission
     Keiki.Fixtures.SplitCoverage
     Keiki.Fixtures.UserRegistration
@@ -148,6 +149,7 @@ test-suite keiki-test
     Keiki.Generics.THSpec
     Keiki.InputSchemaSpec
     Keiki.LawHelpers
+    Keiki.NaturalWrapperSpec
     Keiki.NoThunksSpec
     Keiki.OperatorsQualifiedSpec
     Keiki.OperatorsSpec
