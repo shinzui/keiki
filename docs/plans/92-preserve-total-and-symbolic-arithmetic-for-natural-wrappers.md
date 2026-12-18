@@ -22,6 +22,11 @@ provenance:
       at: 2026-12-18T10:47:05Z
       mode: "update"
       note: "Applied review findings: named naturalWitness and Term constructors, resolved M1 fallback, specified compile-fail harness and M4 baseline fixture, defined terms"
+    - model: "claude-opus-5-5"
+      harness: "claude-code"
+      at: 2026-12-18T13:28:53Z
+      mode: "implement"
+      note: "Implementing milestones 1-4"
 ---
 
 # Preserve total and symbolic arithmetic for Natural wrappers
@@ -52,7 +57,11 @@ Neither release nor changes to consumer repositories are part of this plan.
 ## Progress
 
 
-- [ ] 1. Distinct slots with identical labels have independent solver values and reconstructible witnesses.
+- [x] 1. Distinct slots with identical labels have independent solver values and reconstructible witnesses.
+  Completed 2026-12-18. The `slot identity (IR-10)` group in `test/Keiki/SymbolicSpec.hs`
+  failed 6 of 11 examples before the change (the two-slot predicate reported
+  `VerifiedUnsatisfiable`) and passes 12 of 12 after it. `cabal test all` passed with 753,
+  127, 104 and 13 examples.
 - [ ] 2. A consumer-owned wrapper supports a typed increment through execution, replay and an exact proof.
 - [ ] 3. Level subtraction, explicit gap construction and every symbolic path agree, including negative controls.
 - [ ] 4. Complete histories, snapshot recovery and composed machines preserve the result, with public guidance and regression evidence.

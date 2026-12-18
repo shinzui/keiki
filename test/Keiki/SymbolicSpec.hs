@@ -1,3 +1,7 @@
+-- The legacy 'ExtractRegFile' instance below is deliberately an orphan: it
+-- models a consumer instance that predates position-aware extraction.
+{-# OPTIONS_GHC -Wno-orphans #-}
+
 module Keiki.SymbolicSpec (spec) where
 
 import Control.Monad (forM_)
@@ -321,6 +325,96 @@ inCtorTinyBar =
     )
     (\(RCons _ b RNil) -> TinyBar b)
 
+-- * Slot identity fixtures (IR-10) ---------------------------------------
+
+-- | Two register slots that share one diagnostic name. The builder rejects
+-- duplicate names, but low-level terms can still address both slots through
+-- 'ZIdx' and 'SIdx'. Solver identity must therefore come from structural
+-- position and concrete type, never from the name alone.
+type SameNameRegs = '[ '("n", Natural), '("n", Natural)]
+
+sameNameFirst, sameNameSecond :: Index SameNameRegs Natural
+sameNameFirst = ZIdx
+sameNameSecond = SIdx ZIdx
+
+sameNameRegs :: Natural -> Natural -> RegFile SameNameRegs
+sameNameRegs first second =
+  RCons (Proxy @"n") first (RCons (Proxy @"n") second RNil)
+
+-- | Same names, different concrete types that share the integer encoding.
+type MixedNameRegs = '[ '("n", Natural), '("n", Int)]
+
+mixedNameNatural :: Index MixedNameRegs Natural
+mixedNameNatural = ZIdx
+
+mixedNameInt :: Index MixedNameRegs Int
+mixedNameInt = SIdx ZIdx
+
+-- | A legacy register list whose 'ExtractRegFile' instance only defines the
+-- name-keyed 'extractRegFile', so it reaches the reader without positions.
+type LegacyRegs = '[ '("legacy", Natural), '("legacy", Natural)]
+
+instance {-# OVERLAPPING #-} ExtractRegFile LegacyRegs where
+  extractRegFile reader =
+    RCons
+      (Proxy @"legacy")
+      (reader "legacy")
+      (RCons (Proxy @"legacy") (reader "legacy") RNil)
+
+legacyFirst, legacySecond :: Index LegacyRegs Natural
+legacyFirst = ZIdx
+legacySecond = SIdx ZIdx
+
+-- | A register list combining an exact field projection with a direct read.
+type ProjectionAndDirectRegs = '[ '("owner", Bool), '("n", Natural)]
+
+projectionOwnerIx :: Index ProjectionAndDirectRegs Bool
+projectionOwnerIx = ZIdx
+
+projectionDirectIx :: Index ProjectionAndDirectRegs Natural
+projectionDirectIx = SIdx ZIdx
+
+data SameFieldLeft = SameFieldLeft {level :: Natural}
+  deriving stock (Eq, Show, Generic)
+
+data SameFieldRight = SameFieldRight {level :: Natural}
+  deriving stock (Eq, Show, Generic)
+
+data SameFieldCmd
+  = SameFieldA SameFieldLeft
+  | SameFieldB SameFieldRight
+  deriving stock (Eq, Show, Generic)
+
+-- | Two trusted constructors whose diagnostic and field names coincide.
+sameFieldA, sameFieldB :: InCtor SameFieldCmd '[ '("level", Natural)]
+sameFieldA = renameInCtor "Same" (mkInCtorVia @"SameFieldA")
+sameFieldB = renameInCtor "Same" (mkInCtorVia @"SameFieldB")
+
+instance KnownInCtors SameFieldCmd where
+  allInCtors = [SomeInCtor sameFieldA, SomeInCtor sameFieldB]
+
+data HandCmd = HandA Natural | HandB Natural
+  deriving stock (Eq, Show)
+
+-- | Two hand-built constructors with the same field name. Neither carries
+-- trusted structural evidence. Their diagnostic names differ because
+-- 'PInCtor' fallback atoms for hand-built constructors are still shared by
+-- name; 'renameInCtor' gives both one name where a test needs that.
+handA, handB :: InCtor HandCmd '[ '("level", Natural)]
+handA =
+  unavailableInCtor
+    "HandA"
+    (\case HandA value -> Just (RCons (Proxy @"level") value RNil); _ -> Nothing)
+    (\(RCons _ value RNil) -> HandA value)
+handB =
+  unavailableInCtor
+    "HandB"
+    (\case HandB value -> Just (RCons (Proxy @"level") value RNil); _ -> Nothing)
+    (\(RCons _ value RNil) -> HandB value)
+
+instance KnownInCtors HandCmd where
+  allInCtors = [SomeInCtor handA, SomeInCtor handB]
+
 -- | Run an 'HsPred' through the SBV translator and ask the solver
 -- whether the conjunction of the predicate translation is
 -- satisfiable. Returns 'True' if SBV reports a model; 'False' if it
@@ -343,6 +437,128 @@ proveP p = do
 
 spec :: Spec
 spec = do
+  describe "slot identity (IR-10)" $ do
+    let twoSlots =
+          PAnd
+            (PEq (TReg sameNameFirst) (lit (2 :: Natural)))
+            (PEq (TReg sameNameSecond) (lit 3)) ::
+            HsPred SameNameRegs ()
+
+    it "keeps two same-named Natural slots independent" $ do
+      evalPred twoSlots (sameNameRegs 2 3) () `shouldBe` True
+      verifyPredicate twoSlots `shouldReturn` VerifiedSatisfiable
+      symIsBot twoSlots `shouldBe` False
+      case symSatExt twoSlots of
+        Nothing -> expectationFailure "expected a witness for two independent slots"
+        Just (registers, ()) -> do
+          registers ! sameNameFirst `shouldBe` 2
+          registers ! sameNameSecond `shouldBe` 3
+
+    it "keeps same-named slots of different types independent" $ do
+      let predicate =
+            PAnd
+              (PEq (TReg mixedNameNatural) (lit (2 :: Natural)))
+              (PEq (TReg mixedNameInt) (lit (3 :: Int))) ::
+              HsPred MixedNameRegs ()
+      verifyPredicate predicate `shouldReturn` VerifiedSatisfiable
+      case symSatExt predicate of
+        Nothing -> expectationFailure "expected a witness for two typed slots"
+        Just (registers, ()) -> do
+          registers ! mixedNameNatural `shouldBe` 2
+          registers ! mixedNameInt `shouldBe` 3
+
+    it "still shares one variable for a repeated read of one slot" $ do
+      let predicate =
+            PAnd
+              (PEq (TReg sameNameFirst) (lit (2 :: Natural)))
+              (PEq (TReg sameNameFirst) (lit 3)) ::
+              HsPred SameNameRegs ()
+      verifyPredicate predicate `shouldReturn` VerifiedUnsatisfiable
+      symIsBot predicate `shouldBe` True
+      isNothing (symSatExt predicate) `shouldBe` True
+
+    it "keys trusted input reads by constructor path, not diagnostic name" $ do
+      let predicate =
+            PAnd
+              (PInCtor sameFieldB)
+              ( POr
+                  (PAnd (PInCtor sameFieldA) (PEq (TInpCtorField sameFieldA ZIdx) (lit (2 :: Natural))))
+                  (PEq (TInpCtorField sameFieldB ZIdx) (lit 3))
+              ) ::
+              HsPred '[] SameFieldCmd
+      predicateTranslationReport predicate `shouldBe` ExactTranslation
+      verifyPredicate predicate `shouldReturn` VerifiedSatisfiable
+      snd <$> symSatExt predicate `shouldBe` Just (SameFieldB (SameFieldRight 3))
+
+    it "shares one variable for repeated trusted input reads" $ do
+      let read' = TInpCtorField sameFieldA ZIdx :: Term '[] SameFieldCmd '[ '("level", Natural)] Natural
+          predicate = PAnd (PInCtor sameFieldA) (PNot (PEq read' read')) :: HsPred '[] SameFieldCmd
+      verifyPredicate predicate `shouldReturn` VerifiedUnsatisfiable
+
+    it "reports a hand-built constructor read as conservative" $ do
+      let predicate = PEq (TInpCtorField handA ZIdx) (lit (7 :: Natural)) :: HsPred '[] HandCmd
+      predicateTranslationReport predicate
+        `shouldBe` ConservativeOverApproximation
+          (UnwitnessedInputConstructorIdentity "HandA" :| [])
+
+    it "never shares a variable between same-named hand-built constructor reads" $ do
+      let sameA = renameInCtor "Same" handA
+          sameB = renameInCtor "Same" handB
+          predicate =
+            PAnd
+              (PEq (TInpCtorField sameA ZIdx) (lit (2 :: Natural)))
+              (PEq (TInpCtorField sameB ZIdx) (lit 3)) ::
+              HsPred '[] HandCmd
+      -- Concrete evaluation cannot read both constructors at once, so this
+      -- checks the solver encoding directly: the two reads stay independent.
+      satP predicate `shouldReturn` True
+      symIsBot predicate `shouldBe` False
+
+    it "extracts a single hand-built read and rebuilds its constructor" $ do
+      let predicate =
+            PAnd (PInCtor handB) (PEq (TInpCtorField handB ZIdx) (lit (7 :: Natural))) ::
+              HsPred '[] HandCmd
+      verifyPredicate predicate `shouldReturn` UnverifiedOpaque
+      snd <$> symSatExt predicate `shouldBe` Just (HandB 7)
+
+    it "gives repeated hand-built reads independent variables" $ do
+      let read' = TInpCtorField handA ZIdx :: Term '[] HandCmd '[ '("level", Natural)] Natural
+          predicate = PAnd (PInCtor handA) (PNot (PEq read' read')) :: HsPred '[] HandCmd
+      -- Widening loses the proof but cannot manufacture one.
+      symIsBot predicate `shouldBe` False
+      verifyPredicate predicate `shouldReturn` UnverifiedOpaque
+      -- No single read owns the field, so extraction falls back and the
+      -- concrete recheck discards the candidate.
+      isNothing (symSatExt predicate) `shouldBe` True
+
+    it "resolves a legacy name-only extraction when one key carries the name" $ do
+      let predicate = PEq (TReg legacyFirst) (lit (5 :: Natural)) :: HsPred LegacyRegs ()
+      case symSatExt predicate of
+        Nothing -> expectationFailure "expected a legacy witness"
+        Just (registers, ()) -> registers ! legacyFirst `shouldBe` 5
+
+    it "falls back for an ambiguous legacy name-only extraction" $ do
+      let predicate =
+            PAnd
+              (PEq (TReg legacyFirst) (lit (5 :: Natural)))
+              (PEq (TReg legacySecond) (lit 6)) ::
+              HsPred LegacyRegs ()
+      symIsBot predicate `shouldBe` False
+      isNothing (symSatExt predicate) `shouldBe` True
+
+    it "extracts a projection owner alongside a direct read" $ do
+      let predicate =
+            PAnd
+              (regProj FieldProj.exactBoolKeyW projectionOwnerIx .== TLit "enabled")
+              (PEq (TReg projectionDirectIx) (lit (4 :: Natural))) ::
+              HsPred ProjectionAndDirectRegs ()
+      verifyPredicate predicate `shouldReturn` VerifiedSatisfiable
+      case symSatExt predicate of
+        Nothing -> expectationFailure "expected projection and direct witness"
+        Just (registers, ()) -> do
+          registers ! projectionOwnerIx `shouldBe` True
+          registers ! projectionDirectIx `shouldBe` 4
+
   describe "satResultIsProvablyUnsat" $ do
     it "treats Unknown as not provably empty" $ do
       let unknown = SBV.SatResult (SBV.Unknown SBV.z3 SBV.UnknownTimeOut)
