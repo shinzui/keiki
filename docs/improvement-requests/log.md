@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-18
+* **Addition**: IR-10 requests total Natural arithmetic for domain wrappers with matching execution, replay and symbolic results.
+
 ## 2026-08-21
 * **Status change**: IR-9 planned -> implemented: exact Bool inverse-candidate proof and producer gates complete; release and Rei adoption remain pending
 * **Refinement**: IR-9 now requests a producer-owned exact `Bool` domain rather than generic
