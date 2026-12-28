@@ -293,6 +293,21 @@ EOF
 Use the root `CHANGELOG.md` entries for the release-notes body. Report the
 GitHub release URL when done.
 
+### 8. Record the release in Mori
+
+After the tag is pushed and the GitHub release is published, run:
+
+```bash
+./scripts/record-release.sh v<version>
+```
+
+It records the release in `shinzui/keiki` with the tag's root
+`CHANGELOG.md` section as its notes, plus the commit, the tag and a comparison
+link. Mori keeps recorded notes permanently, so the changelog section must hold
+no secret. Check the notes first with `./scripts/record-release.sh --show v<version>`.
+If this step fails, the release is already out. Fix the cause and run the same
+command again; it is safe to repeat.
+
 ## Important
 
 - Always ask the user to confirm the **version bump** and the **changelog

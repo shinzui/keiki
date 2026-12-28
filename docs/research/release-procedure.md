@@ -216,6 +216,18 @@ Repeat for the other two packages.
 Per CLAUDE.md, do not push automatically; the maintainer runs the
 tag push.
 
+### Step 5 — Record the release in Mori
+
+After the tag is pushed and the GitHub release is published:
+
+    ./scripts/record-release.sh vX.Y.Z.0
+
+This records the release in `shinzui/keiki`. Its notes are the tag's
+root `CHANGELOG.md` section, and it also gets the commit, the tag and a
+comparison link. Mori keeps recorded notes permanently, so the section
+must hold no secret (preview it with `--show vX.Y.Z.0`). If this step
+fails, the release is already out. Running the same command again is safe.
+
 
 ## Failure recovery
 
