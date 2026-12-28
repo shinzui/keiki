@@ -7,8 +7,9 @@
 #   scripts/record-release.sh --backfill   record every release the plan lists, oldest first
 #
 # Mori keeps every recorded release, note and metadata revision permanently. Only TAG and --backfill
-# write. --backfill never replaces notes or metadata a release already has, and a rerun continues
-# where an earlier one stopped.
+# write. --backfill never replaces notes or metadata claims a release already has, and a rerun
+# continues where an earlier one stopped. It is also how a release recorded by an older copy of this
+# script gains the breaking claim.
 # Installed by the adopt-releases blueprint (mori://shinzui/mori).
 set -euo pipefail
 
@@ -24,6 +25,7 @@ changelog_package='' # Word a section heading must also contain, when packages s
 github_notes=''      # yes to use the GitHub release body (needs gh and repo_url)
 channel='stable'     # Channel of an ordinary release
 prerelease_regex=''  # Versions matching this are prereleases on the preview channel: -(alpha|beta|rc)
+mark_breaking='yes'  # yes to mark a release breaking when its notes do; empty to leave it unknown
 # -----------------------------------------------------------------------------------------------
 
 note_limit=65536 # Mori's limit, in bytes
@@ -117,8 +119,37 @@ write_notes() {
   : > "$file"
 }
 
+# Whether notes mark a breaking change: a heading with the word, such as "Breaking Changes" or
+# "Changed (breaking)", or a label, such as "**Breaking:**", "__Breaking__", "(breaking):" or
+# "BREAKING CHANGE:". Other prose does not count, nor does a mark followed by "None." Notes without a
+# mark prove nothing, so the script never claims that a release is not breaking.
+marks_breaking() {
+  [ "$mark_breaking" = yes ] || return 1
+  awk '
+    function none(text) { return text ~ /^[^a-z0-9]*((none|n\/a)[ \t]*([.,;:*_]|$)|no breaking)/ }
+    /^[ ]*(```|~~~)/ { fence = !fence; next }
+    fence || !NF { next }
+    { line = tolower($0) }
+    /^#+[ \t]/ {
+      level = index($0, " ") - 1
+      if (pending && level > start) next
+      pending = (line ~ /[^a-z-]breaking([^a-z]|$)/ && line !~ /(no|not) breaking/)
+      start = level
+      next
+    }
+    pending { pending = 0; if (!none(line)) { found = 1; exit } }
+    match(line, /(\*\*|__)breaking([^a-z]|$)|\(breaking\)[*_]*:|^[-* \t]*breaking( [a-z]+)? changes?:/) {
+      rest = substr(line, RSTART + RLENGTH)
+      sub(/^[^a-z]*changes?/, "", rest)
+      if (!none(rest)) { found = 1; exit }
+    }
+    END { exit !found }
+  ' "$1"
+}
+
+# BREAKING is yes to claim a breaking release; anything else makes no claim.
 write_metadata() {
-  local tag=$1 version=$2 file=$3 previous compare='' prerelease=false channel_name=$channel
+  local tag=$1 version=$2 breaking=$3 file=$4 previous compare='' prerelease=false channel_name=$channel claim=''
   case $tag in *'"'*) die "tag $tag contains a quote" ;; esac
   if [ -n "$repo_url" ]; then
     previous=$(previous_tag "$tag")
@@ -128,8 +159,9 @@ write_metadata() {
     prerelease=true
     channel_name=preview
   fi
-  printf '{"channel":"%s","prerelease":%s,"source_control":{"commit":"%s","tag":"%s"%s}}\n' \
-    "$channel_name" "$prerelease" "$(git rev-parse "refs/tags/$tag^{commit}")" "$tag" "$compare" > "$file"
+  if [ "$breaking" = yes ]; then claim=',"breaking":true'; fi
+  printf '{"channel":"%s","prerelease":%s%s,"source_control":{"commit":"%s","tag":"%s"%s}}\n' \
+    "$channel_name" "$prerelease" "$claim" "$(git rev-parse "refs/tags/$tag^{commit}")" "$tag" "$compare" > "$file"
 }
 
 # The tag's own time, because the first recorded time is permanent.
@@ -146,13 +178,15 @@ check_note_size() {
   [ "$size" -le "$note_limit" ] || die "the notes of $2 are $size bytes; Mori accepts $note_limit"
 }
 
-# record TAG WHAT [RELEASE_ID]: WHAT names the attachments to send, from "notes metadata".
+# record TAG WHAT BREAKING [RELEASE_ID]: WHAT names the attachments to send, from "notes metadata".
+# BREAKING is yes, no, or "notes" to decide from the notes.
 record() {
-  local tag=$1 what=$2 release_id=${3:-} version args
+  local tag=$1 what=$2 breaking=$3 release_id=${4:-} version args
   version=$(version_of "$tag")
   write_notes "$tag" "$version" "$work/notes"
   check_note_size "$work/notes" "$tag"
-  write_metadata "$tag" "$version" "$work/metadata"
+  if [ "$breaking" = notes ] && marks_breaking "$work/notes"; then breaking=yes; fi
+  write_metadata "$tag" "$version" "$breaking" "$work/metadata"
   args=("$project" "$version" --released-at "$(tag_time "$tag")" --source "git-tag:$tag")
   if [ -n "$release_id" ]; then args+=(--expect-release-event-id "$release_id"); fi
   case $what in *notes*)
@@ -167,9 +201,19 @@ record() {
   "$mori" registry release record "${args[@]}" < /dev/null
 }
 
-# Write "TAG|RELEASE_ID|WHAT|STATUS|SOURCE" to $work/plan for every release tag, reading Mori only.
+# Add the breaking claim to metadata Mori already has. A replacement is a complete snapshot, so send
+# every current claim back; --replace refuses if someone changed them since the plan.
+claim_breaking() {
+  local version=$1 release_id=$2 detail="$work/details/$1"
+  jq '.metadata.data + {breaking: true}' "$detail" > "$work/metadata"
+  "$mori" registry release metadata "$project" "$version" --expect-release-event-id "$release_id" \
+    --replace "$(jq -er '.metadata.metadata_event_id' "$detail")" --file "$work/metadata" < /dev/null
+}
+
+# Write "TAG|RELEASE_ID|WHAT|STATUS|SOURCE|BREAKING" to $work/plan for every release tag, reading Mori
+# only.
 make_plan() {
-  local tag version release_id what status detail duplicate
+  local tag version release_id what status detail duplicate breaking
   command -v jq > /dev/null || die 'jq is needed for --plan and --backfill'
   release_tags > "$work/tags"
   [ -s "$work/tags" ] || die "no tag matches $tag_regex; fetch tags or correct tag_regex"
@@ -192,6 +236,13 @@ make_plan() {
     detail="$work/details/$version"
     write_notes "$tag" "$version" "$work/notes"
     check_note_size "$work/notes" "$tag"
+    # Notes corrected in Mori decide the claim, so that the two agree.
+    cp "$work/notes" "$work/current"
+    if [ -e "$detail" ] && jq -e '.note != null' "$detail" > /dev/null; then
+      jq -r '.note.body' "$detail" > "$work/current"
+    fi
+    breaking=no
+    if marks_breaking "$work/current"; then breaking=yes; fi
     if [ ! -e "$detail" ]; then
       release_id=''
       what='notes metadata'
@@ -205,18 +256,23 @@ make_plan() {
       elif [ -n "$notes_source" ] && ! jq -e --rawfile body "$work/notes" '.note.body == $body' "$detail" > /dev/null; then
         status='recorded; Mori keeps its different notes'
       fi
-      if jq -e '.metadata == null' "$detail" > /dev/null; then what="$what metadata"; fi
+      if jq -e '.metadata == null' "$detail" > /dev/null; then
+        what="$what metadata"
+      elif [ "$breaking" = yes ] && jq -e '.metadata.data.breaking == null' "$detail" > /dev/null; then
+        what="$what breaking"
+      fi
       what=${what# }
       if [ -n "$what" ]; then status="add $what"; fi
     fi
-    printf '%s|%s|%s|%s|%s\n' "$tag" "$release_id" "$what" "$status" "${notes_source:-NO NOTES}" >> "$work/plan"
+    printf '%s|%s|%s|%s|%s|%s\n' "$tag" "$release_id" "$what" "$status" "${notes_source:-NO NOTES}" "$breaking" >> "$work/plan"
   done < "$work/tags"
 }
 
 print_plan() {
-  local tag release_id what status source pending=0 total=0
-  while IFS='|' read -r tag release_id what status source; do
-    printf '%-24s %-20s %-12s %-28s %s\n' "$tag" "$(tag_time "$tag")" "$(version_of "$tag")" "$source" "$status"
+  local tag release_id what status source breaking pending=0 total=0
+  while IFS='|' read -r tag release_id what status source breaking; do
+    if [ "$breaking" = yes ]; then breaking=breaking; else breaking=-; fi
+    printf '%-24s %-20s %-12s %-28s %-9s %s\n' "$tag" "$(tag_time "$tag")" "$(version_of "$tag")" "$source" "$breaking" "$status"
     total=$((total + 1))
     if [ -n "$what" ]; then pending=$((pending + 1)); fi
   done < "$work/plan"
@@ -224,11 +280,12 @@ print_plan() {
 }
 
 backfill() {
-  local tag release_id what status source
-  while IFS='|' read -r tag release_id what status source <&3; do
+  local tag release_id what status source breaking
+  while IFS='|' read -r tag release_id what status source breaking <&3; do
     [ -n "$what" ] || continue
     printf '%s: %s\n' "$tag" "$status"
-    record "$tag" "$what" "$release_id"
+    case $what in *notes* | *metadata*) record "$tag" "$what" "$breaking" "$release_id" ;; esac
+    case $what in *breaking*) claim_breaking "$(version_of "$tag")" "$release_id" ;; esac
   done 3< "$work/plan"
 }
 
@@ -246,12 +303,14 @@ case "$#:${1:-}" in
   2:--show)
     require_tag "$2"
     write_notes "$2" "$(version_of "$2")" "$work/notes"
-    write_metadata "$2" "$(version_of "$2")" "$work/metadata"
+    breaking=no
+    if marks_breaking "$work/notes"; then breaking=yes; fi
+    write_metadata "$2" "$(version_of "$2")" "$breaking" "$work/metadata"
     printf 'notes from: %s\n\n' "${notes_source:-nowhere}"
     cat "$work/notes"
     printf '\n'
     cat "$work/metadata" ;;
   1:-* | 0:* | 2:*) die 'usage: record-release.sh TAG | --plan | --show TAG | --backfill' ;;
-  1:*) require_tag "$1"; record "$1" 'notes metadata' ;;
+  1:*) require_tag "$1"; record "$1" 'notes metadata' notes ;;
   *) die 'usage: record-release.sh TAG | --plan | --show TAG | --backfill' ;;
 esac
