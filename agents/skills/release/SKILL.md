@@ -307,6 +307,9 @@ link. Mori keeps recorded notes permanently, so the changelog section must hold
 no secret. Check the notes first with `./scripts/record-release.sh --show v<version>`.
 If this step fails, the release is already out. Fix the cause and run the same
 command again; it is safe to repeat.
+An upgrade edge under `blueprints/keiki-upgrade/migrations/` can be published
+after the tag. Once it is pushed, run `./scripts/record-release.sh --backfill`
+to add its migration link to the recorded release.
 
 ## Important
 

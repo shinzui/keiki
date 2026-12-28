@@ -227,6 +227,9 @@ root `CHANGELOG.md` section, and it also gets the commit, the tag and a
 comparison link. Mori keeps recorded notes permanently, so the section
 must hold no secret (preview it with `--show vX.Y.Z.0`). If this step
 fails, the release is already out. Running the same command again is safe.
+An upgrade edge under `blueprints/keiki-upgrade/migrations/` can be
+published after the tag; once it is pushed,
+`./scripts/record-release.sh --backfill` adds its migration link.
 
 
 ## Failure recovery
